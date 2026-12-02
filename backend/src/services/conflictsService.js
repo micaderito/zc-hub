@@ -23,6 +23,7 @@ import { evaluateStockAlerts } from './alertsService.js';
 import { rememberStockWrite, consumeStockEcho, mlStockEchoKey, tnStockEchoKey, matchPriceEcho, mlPriceEchoKey, tnPriceEchoKey, __resetStockEchoesForTests } from '../lib/stockEcho.js';
 import * as ml from '../lib/mercadolibre.js';
 import * as tn from '../lib/tiendanube.js';
+import { mlItemIsFulfillment, isFullRow } from '../lib/mlFull.js';
 
 /** Extrae el SKU del vendedor (SELLER_SKU). No usar obj.sku ni GTIN/EAN: ese es el código universal del producto. */
 function getMlSku(obj) {
@@ -98,6 +99,8 @@ function flattenMlItems(items) {
         const price = v.price ?? it.price ?? 0;
         const stock = v.available_quantity ?? it.available_quantity ?? 0;
         const thumbnail = getMlVariationThumbnail(it, v);
+        // Marca de Full solo si aplica (un campo ausente no ocupa lugar en la foto: egress).
+        const full = mlItemIsFulfillment(it, v) ? { full: true } : {};
         rows.push({
           type: 'ml',
           itemId: it.id,
@@ -109,7 +112,8 @@ function flattenMlItems(items) {
           price: Number(price) || 0,
           stock: Number(stock) || 0,
           thumbnail: thumbnail || itemThumbnail,
-          ...pub
+          ...pub,
+          ...full
         });
       }
     } else {
@@ -126,7 +130,8 @@ function flattenMlItems(items) {
         price: Number(it.price) || 0,
         stock: Number(it.available_quantity) || 0,
         thumbnail: itemThumbnail,
-        ...pub
+        ...pub,
+        ...(mlItemIsFulfillment(it) ? { full: true } : {})
       });
     }
   }
@@ -457,7 +462,11 @@ async function fetchRawRows() {
  * Es barato (solo agrupa en memoria), así que corre en cada lectura. También refresca la
  * resolución por SKU (setResolutionFromAnalysis) que usa la sincronización de stock.
  */
-function computeAnalysis({ mlRows = [], tnRows = [], mlConnected = false, tnConnected = false, mlAuthError = false }) {
+function computeAnalysis({ mlRows: allMlRows = [], tnRows = [], mlConnected = false, tnConnected = false, mlAuthError = false }) {
+  // Las publis Full (sufijo -FULL o logística Full de ML) tienen stock propio y no se emparejan
+  // con TN: no son "solo en ML", ni duplicados, ni pares. Van aparte en `fullML`.
+  const fullML = allMlRows.filter(isFullRow);
+  const mlRows = allMlRows.filter(r => !isFullRow(r));
   const mlBySku = groupBySku(mlRows);
   const tnBySku = groupBySku(tnRows);
 
@@ -510,7 +519,7 @@ function computeAnalysis({ mlRows = [], tnRows = [], mlConnected = false, tnConn
   }
 
   // Resolución por SKU para sync: mismo SKU en ML y TN = vinculado (fuente de verdad es el SKU)
-  setResolutionFromAnalysis(mlRows, tnRows);
+  setResolutionFromAnalysis(allMlRows, tnRows);
 
   return {
     mlConnected,
@@ -526,6 +535,7 @@ function computeAnalysis({ mlRows = [], tnRows = [], mlConnected = false, tnConn
       noSkuTN: noSkuTN.length,
       duplicateSkuML: duplicateSkuML.length,
       duplicateSkuTN: duplicateSkuTN.length,
+      fullML: fullML.length,
       resolved: matched.length
     },
     matched,
@@ -535,6 +545,7 @@ function computeAnalysis({ mlRows = [], tnRows = [], mlConnected = false, tnConn
     noSkuTN,
     duplicateSkuML,
     duplicateSkuTN,
+    fullML,
     mappings: matched.map(({ ml, tn, sku }) => ({
       sku,
       mercadolibre: { itemId: ml.itemId, variationId: ml.variationId ?? undefined },
@@ -584,7 +595,7 @@ export async function readMlSnapshotRow(itemId, variationId) {
     for (const r of snap.data.mlRows) {
       if (r.itemId !== itemId) continue;
       if (variationId != null && variationId !== '' && !sameVar(r.variationId, variationId)) continue;
-      found = { stock: r.stock ?? null, price: r.price ?? null, sku: r.sku ?? null };
+      found = { stock: r.stock ?? null, price: r.price ?? null, sku: r.sku ?? null, ...(r.full === true ? { full: true } : {}) };
       break;
     }
   });

@@ -14,6 +14,7 @@
  */
 
 import * as ml from '../lib/mercadolibre.js';
+import { isFullSku } from '../lib/mlFull.js';
 import * as tn from '../lib/tiendanube.js';
 import { tokens, getMlToken } from '../store.js';
 import { getShipmentIdFromOrder, isSafeToAutoRestore } from '../lib/mlShipmentState.js';
@@ -261,8 +262,12 @@ export function buildMlPackages(orders, { shipments, slas, items, notes = new Ma
       const itemId = it?.item?.id ?? null;
       const variationId = it?.item?.variation_id ?? null;
       const pictures = mlPicturesFor(items.get(String(itemId)), variationId);
+      const sku = it?.item?.seller_sku ?? it?.item?.seller_custom_field ?? null;
       return {
-        sku: it?.item?.seller_sku ?? it?.item?.seller_custom_field ?? null,
+        sku,
+        // Venta de la publi que se está preparando para Full (todavía despacha con drop_off): se
+        // marca para que se note que sale de su reserva y no del stock compartido con TN.
+        full: isFullSku(sku),
         title: it?.item?.title ?? '',
         variation: mlVariationLabel(it),
         qty: Number(it.quantity) || 0,

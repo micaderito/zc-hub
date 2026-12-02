@@ -1442,6 +1442,90 @@ página web. Es el mismo build de GitHub Pages (`/zc-hub/`), no hay un deploy ap
     estado al volver a la app (`visibilitychange`/`focus`), la verdad es la del servidor.
   - El aviso de presupuesto del bundle inicial pasó a 560 kB (el service worker suma ~15 kB).
 
+### Envíos Full de ML: publis con stock propio que no sincronizan
+
+Diseño: `docs/plans/2026-12-01-ml-full-design.md` (prototipo `docs/prototype/ml-full.html`). Sin
+Flex, una publi en Full solo tiene el stock del depósito de ML, así que la publi original (la que
+posiciona) pasa a Full con SKU `<SKU>-FULL` y una copia nueva con el SKU de siempre sigue vendiendo
+con drop_off, sincronizada con TN. Primer retiro de ML: 2026-12-11.
+
+**Fase 1 (guardas, 2026-12-01).** `lib/mlFull.js`: una publi es Full si su SKU termina en `-FULL`
+(exacto: `39000-CORAZONES` no) **o** ML la marca (`inventory_id` en el ítem/variación, o
+`shipping.logistic_type = fulfillment`; la foto guarda `full: true` solo cuando aplica, por egress).
+Antes del retiro ML no marca nada: hasta ahí manda el sufijo.
+- `store.js`: una fila Full nunca entra a `skuToMlItem` (una venta de TN descuenta la publi normal),
+  sigue en el índice inverso y queda en `fullMlKeys` (`isFullMlItem`).
+- Venta de ML de una publi Full (`onMercadoLibreOrderPaid`): no toca TN, se registra el lado ML como
+  "Venta ML Full". Cancelación (webhook + `planMlCancellationMirror`) y devolución
+  (`insertPendingReturnsForOrder`): no tocan TN ni abren devolución pendiente.
+- Cola ML: `stock_ml`/`stock_ml_set` sobre una publi que ML ya tiene en Full falla con mensaje claro
+  (en preparación sí se escribe: es su reserva).
+- Conflictos (`computeAnalysis`): las filas Full van aparte en `fullML`, no son "solo ML" ni duplicados.
+  Alertas/Pedidos (`buildStockBySku`, sueltos de Pedidos) no cuentan su stock como propio.
+- Publicaciones: la publi Full va en el MISMO producto que la normal de su SKU base (excepción a
+  "dos publis de ML nunca se juntan"), con chip "Full", sin Vincular, `hasFull`/`fullStock`; "Editar
+  publicación" edita solo la normal.
+- Para despachar no cambia: excluye por la logística del envío, así que las ventas de la original se
+  ven hasta el retiro y las despachadas por Full desaparecen solas.
+
+**Fase 2: asistente "Pasar a Full" (2026-12-01).** Botón en Publicaciones → producto (admin, solo si
+todavía no tiene publi Full) → `zc-full-setup-dialog` (hoja en el celular). `GET
+/api/hub-products/:key/full-plan` arma las publicaciones elegibles (una ficha UP = una publicación con
+un ítem por variante) con la reserva sugerida (`suggestReserve`: stock × parte de las ventas de 30
+días por esa publi, `getRecentSalesBySku`; sin ventas la mitad; ≥ 1 por lado con stock ≥ 2).
+`POST /:key/full` encola un job del publish worker (`kind: 'full'`, `services/mlFullSetup.js`), una
+unidad por paso y en este orden: `copy:<sku>` (POST /items de la copia con el SKU de siempre y el
+stock de la copia; idempotente con `findItemIdsBySellerSku` excluyendo las originales; si falla, no
+sigue) → `rename:<sku>` (original a `-FULL`) → `stock:<sku>` (original = reserva por Cola ML, TN =
+stock de la copia). Una clásica se copia entera como ficha UP (la cuenta no puede crear
+`variations[]`); las variantes que no van a Full quedan en 0 en la original. Progreso con
+`GET /api/products/jobs/:id`; reintentar desde Publicaciones → Historial no duplica lo hecho.
+**Sin probar contra ML real:** que la copia de una ficha UP con el mismo `family_name` no se una a la
+ficha de la original, y qué atributos rechaza ML al copiar (se saltean los `read_only`/`fixed`/`inferred`).
+
+**Precio de la publi Full (2026-12-01).** Full cobra lo mismo que una publi normal (comisión, cargo
+fijo, envío gratis desde el umbral) más depósito y colecta, por unidad. `lib/pricing.js`:
+`computeFullExtra` (almacenamiento por tamaño × la MITAD de los días que tarda en venderse el envío
+—una unidad promedio—, recargo de stock antiguo desde los 120 días, colecta ÷ unidades por retiro; 0
+si la lleva ella) y `computeFullMlPrice` (el extra entra al numerador como los impuestos);
+`compareFullPrice` arma hoy / Full con la ganancia configurada / Full ganando lo mismo que hoy / Full
+con el precio de hoy, y avisa los saltos de cargo fijo y de envío gratis. Los montos son del centro de
+ayuda de ML (no hay API que los dé) y se editan en **Precios → Ajustes → Envíos Full**
+(`pricing_settings.full_settings`, JSONB, `buildFullSettings`).
+- Asistente "Pasar a Full": paso **Precio Full** (`POST /api/hub-products/:key/full-quote`,
+  `quoteFull`): unidades a mandar (default la reserva) y tamaño por variante; los días salen de las
+  ventas de 30 días de esa publicación. Sugiere el MAYOR entre la ganancia configurada y ganar lo mismo
+  que hoy (la publi Full no arranca dejando menos). El precio va en el job como unidad `price:<itemId>`
+  (último paso, `price_ml` por la Cola ML); en una clásica es uno para todo el ítem.
+- Precios: cada fila con publi Full (`buildFullBySku`) muestra "Full $X" debajo de ML
+  (`fullPreview`: mismo valor final + extra con el tamaño y los días por default de Ajustes) y cuenta
+  como pendiente; "Aplicar a ML y TN" también le pone ese precio (fila `<sku>-FULL` en Aplicaciones).
+- Sin verificar: comisión y cargo fijo de ML con logística Full (se asumen iguales a los de Ajustes;
+  `GET /sites/MLA/listing_prices?...&logistic_type=fulfillment&billable_weight=` lo confirmaría).
+
+**Período de preparación (2026-12-01).** Una publi `-FULL` SIN la marca de ML (`row.full`) está "en
+preparación": vende con drop_off y su stock es una RESERVA propia, aparte del compartido entre la copia
+y TN. `fullReserves(group)` (`mlFullSetup.js`) las arma y vienen en `GET /api/hub-products/:key`
+(`fullReserves`); en Publicaciones → producto, la tarjeta `zc-full-reserves` las muestra.
+- **Pasar unidades** (`POST /:key/full/move {sku, qty}`, qty > 0 = a la Full): mueve stock sin cambiar
+  el total. Avisa si a la Full le queda ≤ 1 (ML la pausaría antes del retiro).
+- **Mandé unidades a Full** (`POST /:key/full/sent {variants:[{sku, units}]}`, día del retiro): la
+  reserva queda en 0 (no vende hasta que ML active Full con su depósito) y la diferencia con lo mandado
+  vuelve a (o sale de) la copia + TN. La activación no se marca: se detecta sola cuando ML pone
+  `inventory_id` (la fila pasa a `full: true` y la reserva desaparece).
+- Escrituras: ML por `stock_ml_set` (con el SKU de cada publi en el historial), TN con
+  `setTnStockManual`; valores absolutos calculados desde la foto.
+- **Alertas / Pedidos / packs:** `buildStockBySku` suma la reserva en `entry.reserve` y
+  `effectiveStock` = min(ML, TN) + reserva. Lo que ya está en el depósito de ML no suma.
+- **Para despachar:** las líneas con SKU `-FULL` traen `full: true` y muestran el chip "publi Full · en
+  preparación" (después del retiro no aparecen: su envío es fulfillment).
+- **Historial del producto** (`product-history-dialog`): pestaña **Publi Full** con el stock y el
+  precio de `<SKU>-FULL` (pide los dos historiales de ese SKU; la pestaña aparece solo si hay
+  movimientos), sin el chip de desincronizado.
+
+Falta (después del retiro): stock del depósito de ML (`GET /inventories/{id}/stock/fulfillment` +
+webhook `fbm_stock_operations`) en Publicaciones y Productos, y Ventas sumando la publi Full al SKU base.
+
 ### Roles de usuario: `admin` y `lectura`
 
 `app_users.role` (`'admin' | 'lectura'`). La migración agrega la columna con default `admin`, así

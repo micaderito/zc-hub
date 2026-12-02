@@ -6,6 +6,7 @@ import { getAnalysis, refreshMlItemInSnapshot, refreshTnProductInSnapshot } from
 import { tryClaimOrderProcessing, hasOrderProcessingClaimed, releaseOrderProcessingClaim, hasDatabase, hasPendingReturnForOrder } from '../db.js';
 import {
   onMercadoLibreOrderPaid,
+  isFullMlOrderLine,
   onMercadoLibreOrderCancelled,
   onTiendaNubeOrderPaid,
   onTiendaNubeOrderCancelled,
@@ -14,6 +15,7 @@ import {
 import { processClaimToPendingReturns, insertPendingReturnsForOrder } from './sync.js';
 import { isSafeToAutoRestore, getShipmentIdFromOrder } from '../lib/mlShipmentState.js';
 import { needsManualReview } from '../lib/mlCancelReason.js';
+import { mlOrderIsFulfillment } from '../lib/mlFull.js';
 import { upsertSaleFromOrder } from '../services/salesService.js';
 
 export const webhookRoutes = Router();
@@ -181,6 +183,12 @@ async function processMlOrderPayload(order, orderId, attempt = 0) {
     const wasDeducted = await hasOrderProcessingClaimed('mercadolibre', effectiveOrderId, 'deduct');
     if (!wasDeducted) {
       console.log('[Webhook ML] Orden %s cancelada pero nunca se descontó stock, no se restaura.', effectiveOrderId);
+      return;
+    }
+    // Venta de una publi Full: ML repone en su publicación o en su depósito, y TN nunca se
+    // descontó por ella. No hay nada que restaurar ni devolución que confirmar.
+    if (mlOrderIsFulfillment(order) || (items.length > 0 && items.every(isFullMlOrderLine))) {
+      console.log('[Webhook ML] Orden %s cancelada es de una publi Full: no se toca TN.', effectiveOrderId);
       return;
     }
     // Verificar si hay una devolución pendiente en DB (caso normal: claims webhook llegó primero).

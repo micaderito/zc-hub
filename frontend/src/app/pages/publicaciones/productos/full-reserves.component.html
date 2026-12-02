@@ -1,0 +1,67 @@
+<section class="fr zc-card" aria-labelledby="fr-title">
+  <header class="fr-head">
+    <h3 id="fr-title"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Publi Full en preparación</h3>
+    <button *zcCanWrite type="button" class="zc-btn small" (click)="openSent()"><i class="ti ti-truck-delivery"></i> Mandé unidades a Full…</button>
+  </header>
+  <p class="fr-note">Hasta que ML se lleve la mercadería, la publi Full vende solo su <b>reserva</b>; la publi normal y Tienda Nube comparten el resto.</p>
+
+  <ul class="fr-rows">
+    @for (r of reserves(); track r.sku) {
+      <li class="fr-row">
+        <div class="fr-name"><b>{{ label(r) }}</b> <code>{{ r.fullSku }}</code></div>
+        <div class="fr-num" [class.low]="r.full.stock <= 1"><small>Reserva Full</small><b>{{ r.full.stock }}</b></div>
+        <div class="fr-num"><small>Normal + TN</small><b>{{ shared(r) }}</b></div>
+        <div class="fr-move" *zcCanWrite>
+          <button type="button" class="zc-btn small" [disabled]="busy() === r.sku || r.full.stock < qty(r)" (click)="move(r, -1)"
+                  [attr.aria-label]="'Pasar ' + qty(r) + ' de la publi Full a la normal'" title="A la publi normal y TN">
+            <i class="ti ti-arrow-right" aria-hidden="true"></i> A la normal
+          </button>
+          <input type="number" inputmode="numeric" min="1" [value]="qty(r)" (change)="setQty(r, $any($event.target).value)" aria-label="Unidades a pasar" />
+          <button type="button" class="zc-btn small" [disabled]="busy() === r.sku || shared(r) < qty(r)" (click)="move(r, 1)"
+                  [attr.aria-label]="'Pasar ' + qty(r) + ' de la normal a la publi Full'" title="A la publi Full">
+            <i class="ti ti-arrow-left" aria-hidden="true"></i> A la Full
+          </button>
+        </div>
+        @if (r.full.stock <= 1) {
+          <p class="fr-warn"><i class="ti ti-alert-triangle" aria-hidden="true"></i> A la publi Full le {{ r.full.stock === 1 ? 'queda 1 unidad' : 'quedan 0' }}: si se queda sin stock, ML la pausa antes del retiro.</p>
+        }
+      </li>
+    }
+  </ul>
+  @if (error() && !sentOpen()) { <p class="fr-error" role="alert">{{ error() }}</p> }
+</section>
+
+@if (sentOpen()) {
+  <div class="fr-backdrop" (click)="sentOpen.set(false)">
+    <div class="fr-card" (click)="$event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="fr-sent-title">
+      <header>
+        <h2 id="fr-sent-title"><i class="ti ti-truck-delivery" aria-hidden="true"></i> Mandé unidades a Full</h2>
+        <p>Cargá cuántas se llevó ML de cada una. La reserva de la publi Full queda en 0 (deja de vender hasta que ML active Full con el stock de su depósito).</p>
+      </header>
+      <ul class="fr-sent">
+        @for (x of sentRows(); track x.r.sku) {
+          <li [class.bad]="x.invalid">
+            <div class="fr-name"><b>{{ label(x.r) }}</b> <span>reserva {{ x.r.full.stock }}</span></div>
+            <label class="fr-units">
+              <span>Se llevaron</span>
+              <input type="number" inputmode="numeric" min="0" [value]="x.units" (change)="setSent(x.r, $any($event.target).value)" />
+            </label>
+            <p class="fr-effect">
+              @if (x.delta === 0) { Justo la reserva: la normal y TN quedan en {{ x.after }}. }
+              @else if (x.delta > 0) { Sobran {{ x.delta }}: vuelven a la normal y TN ({{ x.after - x.delta }} → {{ x.after }}). }
+              @else if (!x.invalid) { {{ -x.delta }} más que la reserva: salen de la normal y TN ({{ x.after - x.delta }} → {{ x.after }}). }
+              @else { No alcanza: la normal y TN no tienen {{ -x.delta }} más. }
+            </p>
+          </li>
+        }
+      </ul>
+      @if (error()) { <p class="fr-error" role="alert">{{ error() }}</p> }
+      <footer>
+        <button type="button" class="zc-btn" (click)="sentOpen.set(false)">Cancelar</button>
+        <button type="button" class="zc-btn primary" [disabled]="sending() || sentInvalid()" (click)="confirmSent()">
+          {{ sending() ? 'Guardando…' : 'Confirmar' }}
+        </button>
+      </footer>
+    </div>
+  </div>
+}

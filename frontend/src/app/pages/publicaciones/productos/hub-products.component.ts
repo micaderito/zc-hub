@@ -14,6 +14,8 @@ import { PaginationComponent } from '../../../shared/components/pagination/pagin
 import { ProductThumbComponent } from '../../../shared/components/product-thumb/product-thumb.component';
 import { CanWriteDirective } from '../../../shared/directives/can-write.directive';
 import { LinkVariantDialogComponent } from './link-variant-dialog.component';
+import { FullSetupDialogComponent } from './full-setup-dialog.component';
+import { FullReservesComponent } from './full-reserves.component';
 
 const PER_PAGE = 30;
 
@@ -27,6 +29,7 @@ export const HUB_STATUS_META: Record<HubStatus, { label: string; cls: 'ok' | 'wa
   only_ml: { label: 'Solo en ML', cls: 'mute' },
   only_tn: { label: 'Solo en TN', cls: 'mute' },
   linked: { label: 'Vinculado', cls: 'ok' },
+  full: { label: 'Full', cls: 'mute' },
 };
 
 /**
@@ -39,7 +42,7 @@ export const HUB_STATUS_META: Record<HubStatus, { label: string; cls: 'ok' | 'wa
 @Component({
   selector: 'zc-hub-products',
   standalone: true,
-  imports: [RouterLink, SearchBarComponent, PaginationComponent, ProductThumbComponent, CanWriteDirective, LinkVariantDialogComponent],
+  imports: [RouterLink, SearchBarComponent, PaginationComponent, ProductThumbComponent, CanWriteDirective, LinkVariantDialogComponent, FullSetupDialogComponent, FullReservesComponent],
   templateUrl: './hub-products.component.html',
   styleUrl: './hub-products.component.scss',
 })
@@ -58,6 +61,7 @@ export class HubProductsComponent {
     { key: 'only_ml', label: 'Solo ML' },
     { key: 'only_tn', label: 'Solo TN' },
     { key: 'linked', label: 'Vinculados' },
+    { key: 'full', label: 'Full' },
   ];
 
   readonly search = signal('');
@@ -69,6 +73,8 @@ export class HubProductsComponent {
   /** Fila sin par a la que se le está buscando pareja (abre el diálogo). */
   readonly linking = signal<HubVariantRow | null>(null);
   readonly notice = signal<string | null>(null);
+  /** Asistente "Pasar a Full" abierto para el producto del detalle. */
+  readonly fullSetup = signal(false);
   /** Pub de ML (itemId) o TN (productId) a resaltar al pasar el mouse por una variante. */
   readonly hoverPubs = signal<string[]>([]);
 
@@ -227,6 +233,31 @@ export class HubProductsComponent {
     } catch {
       /* el template muestra el aviso de "no encontramos ese producto" */
     }
+  }
+
+  /** "Pasar a Full": solo si tiene una publicación de ML y todavía no tiene su publi Full. */
+  canSetupFull(d: { ml: { full?: boolean }[]; hasFull?: boolean }): boolean {
+    return !d.hasFull && d.ml.some((p) => !p.full);
+  }
+
+  /** El job "Pasar a Full" terminó: la copia nueva y el SKU -FULL cambian la lista y el detalle. */
+  async onFullFinished(): Promise<void> {
+    await this.queryClient.invalidateQueries({ queryKey: ['hub-products'] });
+    try {
+      await this.detailQuery.refetch();
+    } catch {
+      /* el template muestra el aviso de "no encontramos ese producto" */
+    }
+  }
+
+  /**
+   * Se movió stock de una publi Full en preparación: TN ya cambió, ML termina en la Cola en unos
+   * segundos (por eso se relee otra vez un rato después).
+   */
+  async onFullChanged(message: string): Promise<void> {
+    this.notice.set(`${message} Mercado Libre se actualiza en unos segundos (Cola ML).`);
+    await this.onFullFinished();
+    setTimeout(() => void this.onFullFinished(), 5000);
   }
 
   prevPage(): void {

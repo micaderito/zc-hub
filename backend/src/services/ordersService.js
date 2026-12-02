@@ -17,6 +17,7 @@ import {
   getOrderDefaults, setOrderDefaults, setRestockCutoff, listSuppliers, listProductSuppliers,
 } from '../db.js';
 import { buildStockBySku, effectiveStock, computeShortfall } from './alertsService.js';
+import { isFullRow } from '../lib/mlFull.js';
 import { buildDiscountContext, suppliersOf } from '../lib/discountResolver.js';
 
 const ACTIVE_ALERT_STATES = new Set(['still-low', 'out']);
@@ -304,7 +305,7 @@ export function buildCatalog({
   }
 
   const looseSkus = new Set();
-  for (const r of snapshotData?.mlRows || []) if (r.sku && !inPack.has(r.sku)) looseSkus.add(r.sku);
+  for (const r of snapshotData?.mlRows || []) if (r.sku && !isFullRow(r) && !inPack.has(r.sku)) looseSkus.add(r.sku);
   for (const r of snapshotData?.tnRows || []) if (r.sku && !inPack.has(r.sku)) looseSkus.add(r.sku);
   for (const sku of looseSkus) {
     const sup = unitSuppliers([sku], discountCtx);

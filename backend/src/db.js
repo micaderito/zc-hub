@@ -237,6 +237,8 @@ export async function initDb() {
       );
     `);
     await p.query(`INSERT INTO pricing_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;`);
+    // Costos de Envíos Full (almacenamiento, colecta…): lib/pricing.js buildFullSettings.
+    await p.query(`ALTER TABLE pricing_settings ADD COLUMN IF NOT EXISTS full_settings JSONB;`);
 
     // Tramos de comisión fija de ML: hasta max_price (precio publicado), la fija es fixed_fee.
     // NULL en max_price = tramo superior (sin tope). Precargados con los del Excel.
@@ -1853,7 +1855,7 @@ export async function getPricingSettings() {
               free_shipping_threshold AS "freeShippingThreshold", card_multiplier AS "cardMultiplier",
               round_step AS "roundStep", default_margin_pct AS "defaultMarginPct",
               default_discount_1 AS "defaultDiscount1", default_discount_2 AS "defaultDiscount2",
-              updated_at AS "updatedAt"
+              full_settings AS "fullSettings", updated_at AS "updatedAt"
        FROM pricing_settings WHERE id = 1`
     );
     const row = r.rows[0];
@@ -1873,6 +1875,7 @@ export async function getPricingSettings() {
       defaultMarginPct: num(row.defaultMarginPct),
       defaultDiscount1: num(row.defaultDiscount1),
       defaultDiscount2: num(row.defaultDiscount2),
+      fullSettings: row.fullSettings ?? null,
       updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
       tiers: tiersRes.rows.map((t) => ({
         maxPrice: t.maxPrice == null ? Infinity : Number(t.maxPrice),
@@ -1902,6 +1905,10 @@ export async function savePricingSettings(patch = {}) {
       vals.push(Number(patch[key]));
       sets.push(`${col} = $${vals.length}`);
     }
+  }
+  if (patch.fullSettings && typeof patch.fullSettings === 'object') {
+    vals.push(JSON.stringify(patch.fullSettings));
+    sets.push(`full_settings = $${vals.length}::jsonb`);
   }
   if (sets.length === 0) return true;
   try {
@@ -4977,4 +4984,43 @@ export async function listActivePublicationEdits() {
     console.error('listActivePublicationEdits:', e.message);
     return {};
   }
+}
+
+/**
+ * Ventas de los últimos `days` días de un conjunto de SKUs, para sugerir el reparto de stock al
+ * pasar una publi a Full (services/mlFullSetup.js). Devuelve
+ * `{ ml: [{ sku, itemId, variationId, qty }], tn: Map<sku, qty> }`.
+ * - ML sale de `ml_sales_items` (las facturadas; canceladas y devueltas no cuentan).
+ * - TN sale de `sync_audit` (`channel_sale = 'tiendanube'`, origen venta). Una venta deja más de
+ *   una fila (el espejo en ML y el lado TN), así que se toma una por orden + SKU.
+ */
+export async function getRecentSalesBySku(skus, days = 30) {
+  const p = getPool();
+  const out = { ml: [], tn: new Map() };
+  const list = [...new Set((skus || []).filter(Boolean))];
+  if (!p || !list.length) return out;
+  try {
+    const ml = await p.query(
+      `SELECT i.sku, i.item_id, i.variation_id, SUM(i.quantity)::int AS qty
+       FROM ml_sales_items i JOIN ml_sales_orders o ON o.order_id = i.order_id
+       WHERE i.sku = ANY($1) AND o.date_created >= NOW() - ($2::int * INTERVAL '1 day')
+         AND o.computed_status = 'facturada'
+       GROUP BY i.sku, i.item_id, i.variation_id`,
+      [list, days]
+    );
+    out.ml = ml.rows.map((r) => ({ sku: r.sku, itemId: r.item_id, variationId: r.variation_id || null, qty: Number(r.qty) || 0 }));
+    const tn = await p.query(
+      `SELECT sku, SUM(qty)::int AS qty FROM (
+         SELECT sku, order_id, MAX(quantity) AS qty FROM sync_audit
+         WHERE channel_sale = 'tiendanube' AND COALESCE(source, 'venta') = 'venta'
+           AND sku = ANY($1) AND created_at >= NOW() - ($2::int * INTERVAL '1 day')
+         GROUP BY sku, order_id
+       ) t GROUP BY sku`,
+      [list, days]
+    );
+    for (const r of tn.rows) out.tn.set(r.sku, Number(r.qty) || 0);
+  } catch (e) {
+    console.error('getRecentSalesBySku:', e.message);
+  }
+  return out;
 }

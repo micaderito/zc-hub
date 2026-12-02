@@ -8,6 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import * as ml from './lib/mercadolibre.js';
 import { getOAuthTokens, setOAuthTokens, hasDatabase } from './db.js';
+import { isFullRow, isFullSku } from './lib/mlFull.js';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const TOKENS_FILE = path.join(DATA_DIR, 'tokens.json');
@@ -203,6 +204,8 @@ const skuToMlItem = new Map();
 const skuToTnVariant = new Map();
 const mlItemKeyToSku = new Map();
 const variantIdToSku = new Map();
+/** Claves `item` / `item:variación` de las publis Full (ver lib/mlFull.js). */
+const fullMlKeys = new Set();
 
 /**
  * Rellena la resolución desde las filas del análisis (mlRows y tnRows con SKU).
@@ -213,12 +216,16 @@ export function setResolutionFromAnalysis(mlRows, tnRows) {
   skuToTnVariant.clear();
   mlItemKeyToSku.clear();
   variantIdToSku.clear();
+  fullMlKeys.clear();
   for (const row of mlRows || []) {
+    const key = row.variationId ? `${row.itemId}:${row.variationId}` : row.itemId;
+    // Una publi Full nunca es el destino de una venta de TN (tiene su propio stock). Sigue en el
+    // índice inverso para saber de qué SKU es una venta suya, y queda marcada en `fullMlKeys`.
+    if (isFullRow(row)) fullMlKeys.add(key);
     const sku = (row.sku || '').trim();
     if (!sku) continue;
-    const key = row.variationId ? `${row.itemId}:${row.variationId}` : row.itemId;
-    skuToMlItem.set(sku, { itemId: row.itemId, variationId: row.variationId ?? undefined });
     mlItemKeyToSku.set(key, sku);
+    if (!isFullRow(row)) skuToMlItem.set(sku, { itemId: row.itemId, variationId: row.variationId ?? undefined });
   }
   for (const row of tnRows || []) {
     const sku = (row.sku || '').trim();
@@ -235,7 +242,7 @@ export function setResolutionFromAnalysis(mlRows, tnRows) {
 export function addResolution(entry) {
   const sku = (entry.sku || '').trim();
   if (!sku) return;
-  if (entry.mercadolibre?.itemId) {
+  if (entry.mercadolibre?.itemId && !isFullSku(sku)) {
     const key = entry.mercadolibre.variationId
       ? `${entry.mercadolibre.itemId}:${entry.mercadolibre.variationId}`
       : entry.mercadolibre.itemId;
@@ -246,6 +253,17 @@ export function addResolution(entry) {
     skuToTnVariant.set(sku, { productId: entry.tiendanube.productId, variantId: entry.tiendanube.variantId });
     variantIdToSku.set(Number(entry.tiendanube.variantId), sku);
   }
+}
+
+/**
+ * true si el ítem/variación de ML es una publi Full: por la foto del catálogo (logística de ML o
+ * sufijo) o, si se pasa, por el SKU. Sin variación, mira la clave del ítem entero.
+ */
+export function isFullMlItem(itemId, variationId, sku = null) {
+  if (isFullSku(sku)) return true;
+  if (itemId == null) return false;
+  if (variationId && fullMlKeys.has(`${itemId}:${variationId}`)) return true;
+  return fullMlKeys.has(String(itemId));
 }
 
 export function getMlItemBySku(sku) {

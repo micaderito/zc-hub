@@ -1,0 +1,256 @@
+/** "Pasar a Full": sugerencia de reparto, armado del pedido y los pasos del job. */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { suggestReserve, salesShare, planFullSetup, buildFullSetupPayload, fullSetupUnits, buildCopyBody, runFullSetup, fullReserves, planFullMove, planFullSent, applyFullWrites } from '../src/services/mlFullSetup.js';
+import { buildHubProducts } from '../src/services/hubProductsService.js';
+
+test('suggestReserve: por la parte de ventas, mitad sin datos, al menos 1 de cada lado', () => {
+  assert.equal(suggestReserve(4, null), 2);
+  assert.equal(suggestReserve(4, 0.7), 3);
+  assert.equal(suggestReserve(10, 0.7), 7);
+  assert.equal(suggestReserve(4, 1), 3, 'la copia se queda con 1');
+  assert.equal(suggestReserve(4, 0), 1, 'la original se queda con 1');
+  assert.equal(suggestReserve(1, 0.9), 0, 'con 1 unidad va a la copia');
+  assert.equal(suggestReserve(0, 0.5), 0);
+});
+
+test('salesShare: ventas de esta publi sobre ML + TN del SKU', () => {
+  const sales = {
+    ml: [
+      { sku: 'A', itemId: 'MLA1', variationId: '10', qty: 7 },
+      { sku: 'A', itemId: 'MLA5', variationId: null, qty: 1 },
+    ],
+    tn: new Map([['A', 2]]),
+  };
+  assert.equal(salesShare(sales, 'A', 'MLA1', '10'), 0.7);
+  assert.equal(salesShare(sales, 'B', 'MLA1', '10'), null);
+});
+
+const legacyCatalog = () => ({
+  mlRows: [
+    { itemId: 'MLA1', variationId: '10', variationName: 'Rosa', sku: '39000', stock: 4, title: 'Mármol', format: 'legacy', soldQuantity: 300 },
+    { itemId: 'MLA1', variationId: '11', variationName: 'Lila', sku: '39001', stock: 7, title: 'Mármol', format: 'legacy', soldQuantity: 300 },
+  ],
+  tnRows: [
+    { productId: 5, variantId: 50, sku: '39000', stock: 4, productName: 'Mármol' },
+    { productId: 5, variantId: 51, sku: '39001', stock: 7, productName: 'Mármol' },
+  ],
+});
+
+test('planFullSetup + buildFullSetupPayload: clásica, solo Rosa va a Full; Lila se copia igual', () => {
+  const [group] = buildHubProducts(legacyCatalog());
+  const plan = planFullSetup(group, { ml: [{ sku: '39000', itemId: 'MLA1', variationId: '10', qty: 7 }], tn: new Map([['39000', 3]]) });
+  assert.equal(plan.defaultId, 'MLA1');
+  const pub = plan.publications[0];
+  assert.equal(pub.variants.length, 2);
+  assert.equal(pub.variants[0].suggestedReserve, 3, '70% de 4');
+  assert.equal(pub.variants[1].suggestedReserve, 4, 'Lila sin ventas: la mitad de 7');
+
+  const payload = buildFullSetupPayload(group, plan, {
+    publicationId: 'MLA1',
+    variants: [{ itemId: 'MLA1', variationId: '10', full: true, reserve: 2 }, { itemId: 'MLA1', variationId: '11', full: false }],
+  });
+  const rosa = payload.variants.find((v) => v.sku === '39000');
+  const lila = payload.variants.find((v) => v.sku === '39001');
+  assert.deepEqual([rosa.full, rosa.reserve, rosa.copyStock], [true, 2, 2]);
+  assert.deepEqual([lila.full, lila.reserve, lila.copyStock], [false, 0, 7]);
+  assert.deepEqual(payload.tn['39000'], { productId: 5, variantId: 50 });
+  assert.deepEqual(fullSetupUnits(payload), ['copy:39000', 'copy:39001', 'rename:39000', 'stock:39000', 'stock:39001']);
+});
+
+test('buildFullSetupPayload: valida reserva y que haya algo para Full', () => {
+  const [group] = buildHubProducts(legacyCatalog());
+  const plan = planFullSetup(group);
+  assert.throws(() => buildFullSetupPayload(group, plan, { publicationId: 'MLA1', variants: [] }), /al menos una/);
+  assert.throws(() => buildFullSetupPayload(group, plan, { publicationId: 'MLA1', variants: [{ itemId: 'MLA1', variationId: '10', full: true, reserve: 9 }] }), /entre 0 y 4/);
+  assert.throws(() => buildFullSetupPayload(group, plan, { publicationId: 'MLA9', variants: [] }), /no es de este producto/);
+});
+
+test('planFullSetup: los ítems de una ficha de User Products son una sola publicación', () => {
+  const [group] = buildHubProducts({
+    mlRows: [
+      { itemId: 'MLA1', variationId: null, sku: 'A', stock: 4, title: 'Agenda Rosa', format: 'up', familyName: 'Agenda', domainId: 'D' },
+      { itemId: 'MLA2', variationId: null, sku: 'B', stock: 2, title: 'Agenda Lila', format: 'up', familyName: 'Agenda', domainId: 'D' },
+    ],
+    tnRows: [],
+  });
+  const plan = planFullSetup(group);
+  assert.equal(plan.publications.length, 1);
+  assert.equal(plan.publications[0].id, 'fam:Agenda');
+  const payload = buildFullSetupPayload(group, plan, { publicationId: 'fam:Agenda', variants: [{ itemId: 'MLA2', variationId: null, full: true, reserve: 1 }] });
+  assert.deepEqual(payload.variants.map((v) => v.sku), ['B'], 'solo se toca el ítem elegido');
+  assert.deepEqual(fullSetupUnits(payload), ['copy:B', 'rename:B', 'stock:B']);
+});
+
+test('buildCopyBody: variación → ítem User Products con su color, fotos y SKU', () => {
+  const item = {
+    id: 'MLA1', title: 'Mármol A5', category_id: 'MLA1', price: 9000, currency_id: 'ARS', listing_type_id: 'gold_special',
+    condition: 'new', buying_mode: 'buy_it_now', shipping: { mode: 'me2', free_shipping: true },
+    attributes: [{ id: 'BRAND', value_id: '1', value_name: 'Rivadavia' }, { id: 'SELLER_SKU', value_name: 'x' }, { id: 'ITEM_CONDITION', value_name: 'Nuevo' }],
+    sale_terms: [{ id: 'WARRANTY_TYPE', value_id: '2230280', value_name: 'Garantía del vendedor' }],
+    pictures: [{ id: 'p1', secure_url: 'https://a/1.jpg' }, { id: 'p2', secure_url: 'https://a/2.jpg' }],
+  };
+  const variation = { id: 10, price: 9500, picture_ids: ['p2'], attribute_combinations: [{ id: 'COLOR', value_id: '52049', value_name: 'Rosa' }] };
+  const body = buildCopyBody(item, variation, { sku: '39000', stock: 2, readOnly: new Set(['ITEM_CONDITION']) });
+  assert.equal(body.family_name, 'Mármol A5');
+  assert.equal(body.title, undefined);
+  assert.equal(body.price, 9500);
+  assert.equal(body.available_quantity, 2);
+  assert.deepEqual(body.pictures, [{ source: 'https://a/2.jpg' }]);
+  const ids = body.attributes.map((a) => a.id);
+  assert.ok(ids.includes('COLOR') && ids.includes('BRAND'));
+  assert.ok(!ids.includes('ITEM_CONDITION'), 'sin los de solo lectura');
+  assert.deepEqual(body.attributes.find((a) => a.id === 'SELLER_SKU'), { id: 'SELLER_SKU', value_name: '39000' });
+  assert.equal(body.shipping.free_shipping, true);
+});
+
+function fakeDeps(over = {}) {
+  const calls = { created: [], skus: [], tasks: [], tn: [], desc: [] };
+  const item = {
+    id: 'MLA1', title: 'Mármol', category_id: 'C', price: 100, listing_type_id: 'gold_special', condition: 'new',
+    pictures: [{ id: 'p', secure_url: 'https://x' }],
+    variations: [{ id: 10, picture_ids: ['p'], attribute_combinations: [{ id: 'COLOR', value_name: 'Rosa' }] }, { id: 11, attribute_combinations: [{ id: 'COLOR', value_name: 'Lila' }] }],
+  };
+  let n = 0;
+  const deps = {
+    sellerId: 1,
+    ml: {
+      getItem: async () => item,
+      getCategoryAttributes: async () => [],
+      findItemIdsBySellerSku: async (_t, _s, sku) => (over.existing?.[sku] ? ['MLA1', over.existing[sku]] : ['MLA1']),
+      createItem: async (_t, body) => { if (over.createFails) throw new Error('ML 400'); calls.created.push(body); return { id: `MLNEW${++n}` }; },
+      getItemDescription: async () => 'Descripción',
+      setItemDescription: async (_t, id, text) => calls.desc.push([id, text]),
+      updateVariationSku: async (_t, itemId, vid, sku) => { calls.skus.push([itemId, vid, sku]); return true; },
+      updateItemSku: async (_t, itemId, sku) => { calls.skus.push([itemId, null, sku]); return true; },
+    },
+    isUserProductSeller: async () => true,
+    setTnStockManual: async (pid, vid, qty) => { calls.tn.push([pid, vid, qty]); return true; },
+    enqueueMlTask: async (t) => { calls.tasks.push(t); return 1; },
+    patchMlSku: async () => {},
+    refreshMlItem: async () => {},
+  };
+  return { deps, calls };
+}
+
+function payloadOf() {
+  const [group] = buildHubProducts(legacyCatalog());
+  return buildFullSetupPayload(group, planFullSetup(group), {
+    publicationId: 'MLA1',
+    variants: [{ itemId: 'MLA1', variationId: '10', full: true, reserve: 2 }, { itemId: 'MLA1', variationId: '11', full: false }],
+  });
+}
+
+test('runFullSetup: copia cada variante, renombra solo la que va a Full y reparte el stock', async () => {
+  const { deps, calls } = fakeDeps();
+  const reports = [];
+  const res = await runFullSetup(payloadOf(), { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r.status]) }, deps);
+  assert.deepEqual(res, { ok: 5, total: 5 });
+  assert.equal(calls.created.length, 2);
+  assert.deepEqual(calls.created.map((b) => b.attributes.find((a) => a.id === 'SELLER_SKU').value_name), ['39000', '39001']);
+  assert.deepEqual(calls.created.map((b) => b.available_quantity), [2, 7]);
+  assert.equal(calls.desc.length, 2);
+  assert.deepEqual(calls.skus, [['MLA1', '10', '39000-FULL']]);
+  assert.deepEqual(calls.tasks.map((t) => [t.variationId, t.targetQty]), [['10', 2], ['11', 0]]);
+  assert.deepEqual(calls.tn, [[5, 50, 2], [5, 51, 7]]);
+});
+
+test('runFullSetup: una copia que ya existe se adopta (reintento) y lo hecho se saltea', async () => {
+  const { deps, calls } = fakeDeps({ existing: { '39000': 'MLCOPY' } });
+  const reports = [];
+  const res = await runFullSetup(payloadOf(), { token: 't', done: new Set(['copy:39001']), report: async (k, r) => reports.push([k, r]) }, deps);
+  assert.equal(res.ok, 5);
+  assert.equal(calls.created.length, 0, 'no duplica la copia');
+  assert.equal(reports.find(([k]) => k === 'copy:39000')[1].externalId, 'MLCOPY');
+});
+
+test('runFullSetup: si falla la copia no renombra la original', async () => {
+  const { deps, calls } = fakeDeps({ createFails: true });
+  const reports = [];
+  const res = await runFullSetup(payloadOf(), { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r.status]) }, deps);
+  assert.equal(res.ok, 0);
+  assert.deepEqual(reports, [['copy:39000', 'error']]);
+  assert.deepEqual(calls.skus, []);
+  assert.deepEqual(calls.tasks, []);
+});
+
+test('buildFullSetupPayload + runFullSetup: el precio Full va al final, por la Cola ML, solo para ítems que van a Full', async () => {
+  const [group] = buildHubProducts(legacyCatalog());
+  const plan = planFullSetup(group);
+  const payload = buildFullSetupPayload(group, plan, {
+    publicationId: 'MLA1',
+    variants: [{ itemId: 'MLA1', variationId: '10', full: true, reserve: 2 }, { itemId: 'MLA1', variationId: '11', full: false }],
+    prices: [{ itemId: 'MLA1', price: 12210.4 }, { itemId: 'MLA9', price: 1 }],
+  });
+  assert.deepEqual(payload.prices, [{ itemId: 'MLA1', price: 12210 }], 'redondea y descarta ítems ajenos');
+  assert.equal(fullSetupUnits(payload).at(-1), 'price:MLA1');
+
+  const { deps, calls } = fakeDeps();
+  const res = await runFullSetup(payload, { token: 't', done: new Set(), report: async () => {} }, deps);
+  assert.equal(res.ok, res.total);
+  const priceTask = calls.tasks.find((t) => t.kind === 'price_ml');
+  assert.deepEqual([priceTask.itemId, priceTask.targetPrice], ['MLA1', 12210]);
+  assert.equal(JSON.parse(priceTask.contextJson).sku, '39000-FULL');
+
+  assert.throws(() => buildFullSetupPayload(group, plan, {
+    publicationId: 'MLA1', variants: [{ itemId: 'MLA1', variationId: '10', full: true, reserve: 1 }], prices: [{ itemId: 'MLA1', price: 0 }],
+  }), /mayor a 0/);
+});
+
+/** Producto ya preparado: original MLA1 renombrada (-FULL, reserva 3) + copia MLA2 (2) + TN (2). */
+const preparedCatalog = (over = {}) => ({
+  mlRows: [
+    { itemId: 'MLA1', variationId: '10', variationName: 'Rosa', sku: '39000-FULL', stock: over.reserve ?? 3, title: 'Mármol', format: 'legacy', ...(over.fullFlag ? { full: true } : {}) },
+    { itemId: 'MLA2', variationId: null, variationName: null, sku: '39000', stock: over.normal ?? 2, title: 'Mármol', format: 'simple' },
+  ],
+  tnRows: [{ productId: 5, variantId: 50, sku: '39000', stock: over.tn ?? 2, productName: 'Mármol' }],
+});
+
+test('fullReserves: reserva de la Full vs. la copia + TN; una publi que ML ya tiene en Full no aparece', () => {
+  const [group] = buildHubProducts(preparedCatalog());
+  assert.deepEqual(fullReserves(group), [{
+    sku: '39000', fullSku: '39000-FULL', name: 'Rosa',
+    full: { itemId: 'MLA1', variationId: '10', stock: 3 },
+    normal: { itemId: 'MLA2', variationId: null, stock: 2 },
+    tn: { productId: 5, variantId: 50, stock: 2 },
+  }]);
+  const [inFull] = buildHubProducts(preparedCatalog({ fullFlag: true }));
+  assert.deepEqual(fullReserves(inFull), []);
+});
+
+test('planFullMove: pasa unidades sin cambiar el total y valida lo que hay', () => {
+  const [group] = buildHubProducts(preparedCatalog());
+  const toFull = planFullMove(group, '39000', 1);
+  assert.deepEqual(toFull.writes.map((w) => [w.channel, w.itemId ?? w.variantId, w.qty]), [['ml', 'MLA1', 4], ['ml', 'MLA2', 1], ['tn', 50, 1]]);
+  const back = planFullMove(group, '39000', -3);
+  assert.deepEqual(back.writes.map((w) => w.qty), [0, 5, 5]);
+  assert.throws(() => planFullMove(group, '39000', 3), /no alcanza para pasar 3/);
+  assert.throws(() => planFullMove(group, '39000', -4), /no alcanza para devolver 4/);
+  assert.throws(() => planFullMove(group, '41000', 1), /no tiene una publi Full/);
+});
+
+test('planFullSent: la reserva queda en 0 y la diferencia va a (o sale de) la copia + TN', () => {
+  const [group] = buildHubProducts(preparedCatalog());
+  const less = planFullSent(group, [{ sku: '39000', units: 2 }]);
+  assert.deepEqual(less.writes.map((w) => w.qty), [0, 3, 3], 'sobró 1: vuelve');
+  assert.deepEqual(less.summary, [{ sku: '39000', reserve: 3, units: 2, delta: 1 }]);
+  const more = planFullSent(group, [{ sku: '39000', units: 5 }]);
+  assert.deepEqual(more.writes.map((w) => w.qty), [0, 0, 0], 'mandó 2 más: salen de la copia');
+  assert.throws(() => planFullSent(group, [{ sku: '39000', units: 6 }]), /no tienen 3 más/);
+  assert.throws(() => planFullSent(group, []), /nada para registrar/);
+});
+
+test('applyFullWrites: ML por la Cola (stock_ml_set con el SKU de cada publi), TN directo', async () => {
+  const [group] = buildHubProducts(preparedCatalog());
+  const tasks = [];
+  const tn = [];
+  const res = await applyFullWrites(planFullMove(group, '39000', 1).writes, {
+    enqueueMlTask: async (t) => { tasks.push(t); return tasks.length; },
+    setTnStockManual: async (...a) => { tn.push(a); return true; },
+  });
+  assert.ok(res.every((r) => r.ok));
+  assert.deepEqual(tasks.map((t) => [t.kind, t.itemId, t.targetQty, JSON.parse(t.contextJson).sku]), [
+    ['stock_ml_set', 'MLA1', 4, '39000-FULL'], ['stock_ml_set', 'MLA2', 1, '39000'],
+  ]);
+  assert.deepEqual(tn.map((a) => a.slice(0, 3)), [[5, 50, 1]]);
+});

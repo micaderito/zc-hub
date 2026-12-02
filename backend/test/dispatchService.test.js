@@ -194,6 +194,18 @@ test('un carrito de ML es un solo paquete con todos sus productos y el horario d
   assert.deepEqual(state.calls.getShipment, ['500']);
 });
 
+test('una venta de la publi Full en preparación (SKU -FULL, todavía drop_off) aparece marcada', async () => {
+  state.orders = [mlOrder(3, { items: [{ id: 'MLA9', sku: '39000-FULL', qty: 1 }, { id: 'MLA2', sku: '39000', qty: 1 }] })];
+  state.shipments = { 500: shipment(500) };
+  state.slas = { 500: { status: 'on_time', expected_date: '2026-10-09T13:00:00.000-03:00' } };
+  state.items = [];
+
+  const r = await svc.getDispatchList({ now: NOW, refresh: true });
+  const pkg = r.packages.find((p) => p.saleId === '3');
+  assert.ok(pkg, 'se despacha: la logística del envío no es Full');
+  assert.deepEqual(pkg.items.map((it) => it.full), [true, false]);
+});
+
 test('despachados, Full y entregados no aparecen; el envío despachado se memoriza', async () => {
   state.orders = [
     mlOrder(1, { shipId: 501 }),

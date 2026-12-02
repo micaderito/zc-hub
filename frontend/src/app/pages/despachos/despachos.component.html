@@ -193,6 +193,7 @@
                     <div class="it-sub">
                       @if (it.variation) { <span class="var">{{ it.variation }}</span> }
                       @if (it.sku) { <span class="sku">SKU {{ it.sku }}</span> }
+                      @if (it.full) { <span class="full-chip" title="Sale de la reserva de la publi que va a Full"><i class="ti ti-building-warehouse" aria-hidden="true"></i> publi Full · en preparación</span> }
                     </div>
                   </div>
                   <div class="it-qty" [class.many]="it.qty > 1">×{{ it.qty }}</div>

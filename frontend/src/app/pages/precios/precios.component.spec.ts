@@ -333,6 +333,14 @@ describe('PreciosComponent', () => {
     expect(text()).toContain('en cola ML');
   });
 
+  it('un producto con publi Full muestra su precio sugerido y cuenta como pendiente si difiere', async () => {
+    pricing.getPreview.and.callFake(() => of({ rows: [row({ currentMl: 3000, currentTn: 2500, full: { itemId: 'MLA9', current: 3000, suggested: 3250, extra: 180, pending: true } })] }));
+    await render();
+    expect(text()).toContain('Full');
+    expect(text()).toContain('Full ARS3,250');
+    expect(planilla().pendingCount()).toBe(1);
+  });
+
   it('con "Solo pendientes" y nada pendiente avisa que está todo aplicado', async () => {
     pricing.getPreview.and.callFake(() => of({ rows: [row({ currentMl: 3000, currentTn: 2500 })] }));
     await render();

@@ -662,3 +662,49 @@ test('espejo con variaciones: lee el stock de la variación vendida, no el del �
   await syncService.onMercadoLibreOrderCancelled(items, '558', null, plan);
   assert.deepEqual(puts, [{ stock: 4 }]);
 });
+
+test('onMercadoLibreOrderPaid: venta de una publi Full (SKU -FULL) no toca TN y queda como "Venta ML Full"', async () => {
+  setResolutionFromAnalysis(
+    [{ sku: 'CREANDO-FULL', itemId: 'MLA9', variationId: null }],
+    [{ sku: 'CREANDO', productId: 1, variantId: 11 }]
+  );
+
+  const results = await syncService.onMercadoLibreOrderPaid(
+    [{ item: { id: 'MLA9', title: 'Cuaderno' }, quantity: 2 }],
+    '901',
+    { id: '901', pack_id: '901' }
+  );
+
+  assert.equal(results.length, 1);
+  assert.equal(results[0].ok, true);
+  assert.equal(results[0].full, true);
+  assert.deepEqual(dbState.auditLogs, [], 'no se escribe nada del lado TN');
+  assert.equal(dbState.attributions.length, 1);
+  assert.equal(dbState.attributions[0].productLabel, 'Venta ML Full');
+  assert.equal(dbState.attributions[0].sku, 'CREANDO-FULL');
+  assert.equal(dbState.attributions[0].delta, -2);
+});
+
+test('publi en la logística Full de ML con el SKU de siempre: su venta no toca TN y una venta de TN descuenta la otra publi', async () => {
+  // Caso de una publi que pasó a Full sin que nadie le cambiara el SKU: la marca de ML alcanza.
+  setResolutionFromAnalysis(
+    [
+      { sku: 'CREANDO', itemId: 'MLA1', variationId: null, full: true },
+      { sku: 'CREANDO', itemId: 'MLA2', variationId: null },
+    ],
+    [{ sku: 'CREANDO', productId: 1, variantId: 11 }]
+  );
+
+  const results = await syncService.onMercadoLibreOrderPaid(
+    [{ item: { id: 'MLA1', title: 'Cuaderno' }, quantity: 1 }],
+    '902',
+    { id: '902', pack_id: '902' }
+  );
+  assert.equal(results[0].full, true);
+  assert.deepEqual(dbState.auditLogs, []);
+
+  const { getMlItemBySku, isFullMlItem } = await import('../src/store.js');
+  assert.deepEqual(getMlItemBySku('CREANDO'), { itemId: 'MLA2', variationId: undefined }, 'el destino de una venta de TN es la publi normal');
+  assert.equal(isFullMlItem('MLA1', null), true);
+  assert.equal(isFullMlItem('MLA2', null), false);
+});
