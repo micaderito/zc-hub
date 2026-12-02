@@ -5,7 +5,7 @@
 
 import { tokens, getMlToken, addResolution } from '../store.js';
 import { getSkuByMlItem, getSkuByTnVariant, getMlItemBySku, getTnVariantBySku, isFullMlItem } from '../store.js';
-import { mlItemIsFulfillment, mlOrderIsFulfillment } from '../lib/mlFull.js';
+import { mlItemIsInFull, mlOrderIsFulfillment } from '../lib/mlFull.js';
 import * as ml from '../lib/mercadolibre.js';
 import * as tn from '../lib/tiendanube.js';
 import { getSyncEnabled, insertAuditLog, insertPriceAudit, attributeStockChangeToSale, getPendingReturnById, setReturnApproved, enqueueMlTask, waitForMlTask, tryClaimOrderProcessing, hasOrderProcessingClaimed } from '../db.js';
@@ -369,7 +369,7 @@ export async function onMercadoLibreOrderPaid(orderItems, orderId = '', orderPay
           v = item.variations.find(vr => String(vr.id) === String(variationId)) ?? null;
           if (v?.seller_sku) sku = v.seller_sku;
         }
-        fetchedFull = mlItemIsFulfillment(item, v);
+        fetchedFull = mlItemIsInFull(item, v, sku);
       }
     }
     if (!sku) {
@@ -532,7 +532,7 @@ export async function planMlCancellationMirror(orderItems, accessToken = null) {
       continue;
     }
     // Publi Full: ML repone en su publicación (o en su depósito); TN nunca se descontó por ella.
-    if (mlItemIsFulfillment(item, variation) || isFullMlItem(itemId, variationId, sku)) {
+    if (mlItemIsInFull(item, variation, sku) || isFullMlItem(itemId, variationId, sku)) {
       console.log('[Sync] Espejo: ítem %s (SKU %s) es de una publi Full, no se toca TN.', itemId, sku);
       continue;
     }

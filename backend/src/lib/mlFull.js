@@ -4,12 +4,13 @@
  *
  * Una publicación en Full tiene su propio stock (el del depósito de ML, o la reserva mientras se
  * prepara el envío) y NO se sincroniza con nadie: ni sus ventas descuentan en TN, ni una venta de
- * TN descuenta en ella. Hay dos marcas, y alcanza con cualquiera:
+ * TN descuenta en ella.
  *
- * - **El sufijo `-FULL` en el SKU.** Es la marca visible y la única que existe antes de que ML
- *   active Full (hasta que ML recibe la mercadería, la publi es una publi normal para la API).
- * - **La logística real de ML:** el ítem (o la variación) tiene `inventory_id`, o el envío es
- *   `fulfillment`. Cubre una publi que pasó a Full sin que alguien le cambiara el SKU.
+ * - **El sufijo `-FULL` en el SKU es lo que decide.** Lo pone el asistente "Pasar a Full" (o la
+ *   usuaria a mano). Sin el sufijo, la publi sigue vinculada y sincronizada con TN.
+ * - **La logística de ML** (`inventory_id`, o el envío `fulfillment`) sola no alcanza: ML la pone
+ *   apenas se elige la publi para una colecta, antes de que la mercadería salga. Solo distingue,
+ *   dentro de una publi `-FULL`, si todavía es una reserva (`preparando`) o ya está en el depósito.
  */
 
 export const FULL_SKU_SUFFIX = '-FULL';
@@ -47,9 +48,26 @@ export function mlItemIsFulfillment(item, variation = null) {
   return String(item.shipping?.logistic_type || '').toLowerCase() === 'fulfillment';
 }
 
-/** Fila de la foto del catálogo que pertenece a una publi Full (por la marca de ML o el sufijo). */
+/** Fila de la foto del catálogo que pertenece a una publi Full: la del SKU `-FULL`. */
 export function isFullRow(row) {
-  return !!row && (row.full === true || isFullSku(row.sku));
+  return !!row && isFullSku(row.sku);
+}
+
+/** SKU de un ítem de ML (o de la variación indicada): `seller_sku` o el atributo `SELLER_SKU`. */
+export function mlItemSku(item, variation = null) {
+  const fromAttrs = (attrs) => (attrs || []).find((a) => (a?.id ?? a?.attribute_id) === 'SELLER_SKU')?.value_name ?? null;
+  const own = variation
+    ? variation.seller_sku || fromAttrs(variation.attributes)
+    : item?.seller_sku || fromAttrs(item?.attributes);
+  return own ? String(own).trim() : null;
+}
+
+/**
+ * true si ML ya tiene en su depósito una publi que se pasó a Full: la logística de ML y el SKU
+ * `-FULL`, las dos cosas. Una con solo la marca de ML sigue siendo una publi normal.
+ */
+export function mlItemIsInFull(item, variation = null, sku = null) {
+  return mlItemIsFulfillment(item, variation) && isFullSku(sku ?? mlItemSku(item, variation));
 }
 
 /** true si el envío de una orden de ML lo despacha Full (cuando la orden trae la logística). */
