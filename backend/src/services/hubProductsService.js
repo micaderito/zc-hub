@@ -14,7 +14,9 @@
  */
 
 /** Estados de un producto del hub, del más urgente al más tranquilo (también es el orden de la lista). */
-export const HUB_STATUSES = ['orphan', 'duplicate', 'desync', 'only_ml', 'only_tn', 'linked'];
+export const HUB_STATUSES = ['orphan', 'duplicate', 'desync', 'only_ml', 'only_tn', 'linked', 'full'];
+
+import { isFullRow, fullBaseSku } from '../lib/mlFull.js';
 
 const mlNode = (row) => `ml:${row.itemId}`;
 const tnNode = (row) => `tn:${row.productId}`;
@@ -71,12 +73,17 @@ function buildVariantRows(mlRows, tnRows, globalMlCountBySku = null) {
     tnBySku.get(r.sku).push(r);
   }
   const mlCountBySku = new Map();
-  for (const r of mlRows) if (r.sku) mlCountBySku.set(r.sku, (mlCountBySku.get(r.sku) || 0) + 1);
+  for (const r of mlRows) if (r.sku && !isFullRow(r)) mlCountBySku.set(r.sku, (mlCountBySku.get(r.sku) || 0) + 1);
   // Un SKU repetido en otra publicación de ML (que va en su propio grupo) también es duplicado.
   if (globalMlCountBySku) for (const [sku, n] of globalMlCountBySku) mlCountBySku.set(sku, n);
   const usedTn = new Set();
 
   for (const r of mlRows) {
+    // Publi Full: stock propio, sin par en TN a propósito (ver lib/mlFull.js).
+    if (isFullRow(r)) {
+      out.push({ sku: r.sku || null, ml: r, tn: null, duplicate: false, full: true });
+      continue;
+    }
     if (!r.sku) {
       out.push({ sku: null, ml: r, tn: null, duplicate: false });
       continue;
@@ -95,7 +102,10 @@ function buildVariantRows(mlRows, tnRows, globalMlCountBySku = null) {
   return out;
 }
 
-function groupStatus(mlPubs, tnPubs, rows) {
+function groupStatus(mlPubs, tnPubs, allRows) {
+  // Las filas Full no cuentan para "sin par" ni "stock distinto": no se sincronizan con nadie.
+  const rows = allRows.filter((r) => !r.full);
+  if (!rows.length && allRows.length) return 'full';
   // un SKU repetido en otra publicación de ML se avisa aunque esta no tenga nada en TN
   if (!tnPubs.length) return rows.some((r) => r.duplicate) ? 'duplicate' : 'only_ml';
   if (!mlPubs.length) return 'only_tn';
@@ -106,7 +116,10 @@ function groupStatus(mlPubs, tnPubs, rows) {
 }
 
 /** Nombre a mostrar: el de la única publicación de un canal si la hay (es el "producto entero"). */
-function groupName(mlPubs, tnPubs) {
+function groupName(allMlPubs, tnPubs) {
+  // La publi Full no le da el nombre al producto si hay una normal.
+  const normal = allMlPubs.filter((p) => !p.full);
+  const mlPubs = normal.length ? normal : allMlPubs;
   if (mlPubs.length === 1) return mlPubs[0].title;
   if (tnPubs.length === 1) return tnPubs[0].name;
   if (mlPubs[0]?.familyName) return mlPubs[0].familyName;
@@ -140,13 +153,24 @@ export function buildHubProducts({ mlRows = [], tnRows = [] } = {}) {
     if (firstByFamily.has(fk)) mlUf.union(firstByFamily.get(fk), mlNode(r));
     else firstByFamily.set(fk, mlNode(r));
   }
+  // Excepción a "dos publicaciones de ML nunca se juntan": la publi Full (`39000-FULL`, o con la
+  // marca de ML) va en el mismo producto que la publi normal de su SKU base (`39000`). El sufijo
+  // es el vínculo: no hace falta guardar nada más.
+  const normalBySku = new Map();
+  for (const r of mlRows) if (r.sku && !isFullRow(r) && !normalBySku.has(r.sku)) normalBySku.set(r.sku, r);
+  for (const r of mlRows) {
+    if (!r.sku || !isFullRow(r)) continue;
+    const normal = normalBySku.get(fullBaseSku(r.sku));
+    if (normal) mlUf.union(mlNode(normal), mlNode(r));
+  }
   const unitOf = (r) => mlUf.find(mlNode(r));
 
   // SKU → publicaciones de ML que lo tienen (la menor primero, para que el reparto sea estable).
   const unitsBySku = new Map();
   const mlCountBySku = new Map();
   for (const r of mlRows) {
-    if (!r.sku) continue;
+    // Una publi Full no es la "casa" de ninguna variante de TN (no se sincroniza con TN).
+    if (!r.sku || isFullRow(r)) continue;
     mlCountBySku.set(r.sku, (mlCountBySku.get(r.sku) || 0) + 1);
     if (!unitsBySku.has(r.sku)) unitsBySku.set(r.sku, new Set());
     unitsBySku.get(r.sku).add(unitOf(r));
@@ -233,6 +257,13 @@ export function buildHubProducts({ mlRows = [], tnRows = [] } = {}) {
       }
       if (r.variationId) mlByItem.get(r.itemId).variantCount++;
     }
+    // Publi Full: todas sus filas son Full (stock propio, no sincroniza).
+    for (const pub of mlPubs) {
+      const own = g.mlRows.filter((r) => r.itemId === pub.itemId);
+      if (own.length && own.every(isFullRow)) pub.full = true;
+    }
+    const fullRows = g.mlRows.filter(isFullRow);
+    const ownMlRows = g.mlRows.filter((r) => !isFullRow(r));
     const tnPubs = [];
     const pubByProduct = new Map();
     for (const r of g.tnRows) {
@@ -261,9 +292,11 @@ export function buildHubProducts({ mlRows = [], tnRows = [] } = {}) {
       ml: mlPubs,
       tn: tnPubs,
       rows,
-      variantCount: rows.length,
-      mlStock: sum(g.mlRows),
+      variantCount: rows.filter((r) => !r.full).length || rows.length,
+      mlStock: sum(ownMlRows),
       tnStock: sum(g.tnRows),
+      hasFull: fullRows.length > 0,
+      fullStock: sum(fullRows),
       skus: [...new Set(rows.map((r) => r.sku).filter(Boolean))]
     });
   }
@@ -284,7 +317,9 @@ export function summarizeHubProduct(g) {
     tnCount: g.tn.length,
     variantCount: g.variantCount,
     mlStock: g.mlStock,
-    tnStock: g.tnStock
+    tnStock: g.tnStock,
+    hasFull: g.hasFull,
+    fullStock: g.fullStock
   };
 }
 
@@ -321,6 +356,7 @@ export function linkCandidates({ mlRows = [], tnRows = [] } = {}, channel, searc
   const other = new Set((channel === 'ml' ? tnRows : mlRows).map((r) => r.sku).filter(Boolean));
   const q = normalize(search).trim();
   return own
+    .filter((r) => !isFullRow(r))
     .filter((r) => !r.sku || !other.has(r.sku))
     .map((r) => channel === 'ml'
       ? { channel, itemId: r.itemId, variationId: r.variationId || null, name: r.title, variant: r.variationName || null, sku: r.sku || null, stock: r.stock, thumbnail: r.thumbnail || null }

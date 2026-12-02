@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
-import { MlFeeTier, MlFeesSync, PricingService, PricingSettings } from '../../../core/services/pricing.service';
+import { FullSettings, FullSize, MlFeeTier, MlFeesSync, PricingService, PricingSettings } from '../../../core/services/pricing.service';
 import { PreciosStore } from '../precios.store';
 import { apiError } from '../precios.utils';
 
@@ -27,12 +27,36 @@ export class PricingSettingsDialogComponent implements OnInit {
   readonly errorMsg = signal<string | null>(null);
   readonly syncingFees = signal(false);
   readonly feesSync = signal<MlFeesSync | null>(null);
+  /** Costos de Envíos Full (almacenamiento por tamaño, colecta, stock antiguo). */
+  readonly fullDraft = signal<FullSettings | null>(null);
+  readonly fullSizes: { key: FullSize; label: string }[] = [
+    { key: 'small', label: 'Pequeño' },
+    { key: 'medium', label: 'Mediano' },
+    { key: 'large', label: 'Grande' },
+    { key: 'xl', label: 'Extragrande' },
+  ];
 
   ngOnInit(): void {
     const c = this.store.config();
     if (!c) return;
     this.settingsDraft.set({ ...c.settings });
     this.tiersDraft.set(c.tiers.map((t) => ({ ...t })));
+    if (c.full) {
+      this.fullDraft.set({
+        ...c.full,
+        storagePerDay: { ...c.full.storagePerDay },
+        oldStock4to6: { ...c.full.oldStock4to6 },
+        oldStock6to12: { ...c.full.oldStock6to12 },
+      });
+    }
+  }
+
+  updateFull<K extends 'pickupCost' | 'pickupUnits' | 'defaultDays' | 'defaultSize'>(key: K, value: FullSettings[K]): void {
+    this.fullDraft.update((f) => (f ? { ...f, [key]: value } : f));
+  }
+
+  updateFullBySize(key: 'storagePerDay' | 'oldStock4to6' | 'oldStock6to12', size: FullSize, value: number): void {
+    this.fullDraft.update((f) => (f ? { ...f, [key]: { ...f[key], [size]: value } } : f));
   }
 
   updateSettingsDraft<K extends keyof PricingSettings>(key: K, value: PricingSettings[K]): void {
@@ -73,7 +97,8 @@ export class PricingSettingsDialogComponent implements OnInit {
     this.saving.set(true);
     this.errorMsg.set(null);
     try {
-      await firstValueFrom(this.pricing.saveConfig({ ...draft, tiers: this.tiersDraft() }));
+      const full = this.fullDraft();
+      await firstValueFrom(this.pricing.saveConfig({ ...draft, tiers: this.tiersDraft(), ...(full ? { fullSettings: full } : {}) }));
       await this.store.refreshMarkingChanges();
       this.store.close();
     } catch (e) {

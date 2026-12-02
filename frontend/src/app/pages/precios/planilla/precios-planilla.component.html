@@ -394,6 +394,12 @@
       </div>
       @if (row.freeShipping) { <i class="ti ti-truck" title="En zona de envío gratis"></i> }
       <ng-container *ngTemplateOutlet="publishedTpl; context: { current: row.currentMl, next: row.mlEffective, pending: row.pendingMl, queued: row.mlQueued }" />
+      @if (row.full; as f) {
+        <span class="full-ref" [title]="'Publi Full: mismo valor final + ' + (f.extra | currency:'ARS':'symbol':'1.0-0') + ' por unidad de depósito y colecta'">
+          <i class="ti ti-building-warehouse" aria-hidden="true"></i> Full {{ f.suggested | currency:'ARS':'symbol':'1.0-0' }}
+        </span>
+        <ng-container *ngTemplateOutlet="publishedTpl; context: { current: f.current, next: f.suggested, pending: f.pending, queued: !!f.queued }" />
+      }
     </td>
     <td class="num net col-net">
       <span class="cell-main">{{ row.mlNet | currency:'ARS':'symbol':'1.0-0' }}</span>

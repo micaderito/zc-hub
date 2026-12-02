@@ -183,3 +183,6 @@
   .hint { color: var(--text-3); font-size: 11px; }
 }
 .pr-uncosted-head + .pr-table-wrap .col-actions { width: 1%; }
+
+// Precio sugerido de la publi Full (`<SKU>-FULL`), debajo del de ML.
+.full-ref { display: inline-flex; align-items: center; gap: 3px; margin-top: 4px; font-size: 11px; font-weight: 600; color: var(--text-2); white-space: nowrap; i { font-size: 13px; } }

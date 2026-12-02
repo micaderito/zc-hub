@@ -43,11 +43,30 @@ export interface Supplier {
   profiles: DiscountProfile[];
 }
 
+/** Tamaños de Full de ML (medidas máximas del producto empaquetado). */
+export type FullSize = 'small' | 'medium' | 'large' | 'xl';
+
+/** Costos de Envíos Full (centro de ayuda de ML; cambian, por eso se editan en Ajustes). */
+export interface FullSettings {
+  /** Almacenamiento por unidad y por día. */
+  storagePerDay: Record<FullSize, number>;
+  /** Recargo mensual por unidad de stock antiguo (4 a 6 meses / 6 a 12 meses). */
+  oldStock4to6: Record<FullSize, number>;
+  oldStock6to12: Record<FullSize, number>;
+  /** Lo que cobra la colecta por retiro y cuántas unidades suelen ir en un retiro. */
+  pickupCost: number;
+  pickupUnits: number;
+  defaultSize: FullSize;
+  /** Días en depósito cuando la publicación no tiene ventas para estimarlos. */
+  defaultDays: number;
+}
+
 export interface PricingConfig {
   settings: PricingSettings;
   tiers: MlFeeTier[];
   updatedAt: string | null;
   suppliers: Supplier[];
+  full?: FullSettings;
 }
 
 /** Un pack (`id` = packId) o un producto suelto (`id` = SKU), destino de una asignación. */
@@ -213,6 +232,11 @@ export interface PreviewRow {
   pendingTn: boolean;
   /** Hay un cambio de precio de ML encolado (se aplicó y la cola todavía no lo escribió). */
   mlQueued: boolean;
+  /**
+   * Publi Full del producto (`<SKU>-FULL`): su precio sugerido (el mismo valor final + depósito y
+   * colecta por unidad, con los días y el tamaño por default de Ajustes). "Aplicar" también lo pone.
+   */
+  full?: { itemId: string; current: number | null; suggested: number; extra: number; pending: boolean; queued?: boolean } | null;
   freeShipping: boolean;
   mappedMl: boolean;
   mappedTn: boolean;
@@ -481,7 +505,7 @@ export class PricingService {
     return this.http.get<PricingConfig>(`${this.api.baseUrl}/pricing/config`);
   }
 
-  saveConfig(patch: Partial<PricingSettings> & { tiers?: MlFeeTier[] }) {
+  saveConfig(patch: Partial<PricingSettings> & { tiers?: MlFeeTier[]; fullSettings?: FullSettings }) {
     return this.http.put<PricingConfig>(`${this.api.baseUrl}/pricing/config`, patch);
   }
 

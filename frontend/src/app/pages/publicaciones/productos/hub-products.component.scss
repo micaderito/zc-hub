@@ -163,7 +163,7 @@
   span { display: inline-flex; gap: 6px; align-items: center; }
 }
 .hp-dhead-main { min-width: 0; flex: 1; }
-.hp-dhead-actions { flex-shrink: 0; a { text-decoration: none; } }
+.hp-dhead-actions { flex-shrink: 0; display: flex; gap: 6px; flex-wrap: wrap; a { text-decoration: none; } }
 .hp-item-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .hp-editing {
   display: inline-flex;
@@ -224,6 +224,14 @@
 .hp-pub-sub { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--text-3); code { font-size: 11px; } }
 .hp-shared { display: inline-flex; align-items: center; gap: 3px; color: var(--warn); }
 .hp-paused { color: var(--warn); }
+/* Publi de Full de ML: stock propio, no sincroniza (neutro a propósito: no es un problema). */
+.hp-full {
+  display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;
+  font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: var(--radius-sm, 6px);
+  background: var(--surface-2); color: var(--text-2);
+  i { font-size: 13px; }
+}
+.hp-pub.is-full { border-style: dashed; }
 .hp-none { margin: 0; font-size: 12.5px; color: var(--text-3); border: 1px dashed var(--border-strong); border-radius: var(--radius-md); padding: 10px; }
 
 .hp-key {
@@ -319,7 +327,7 @@
 @include m.stack-table('.hp-variants table');
 @include m.phone {
   .hp-dhead { flex-wrap: wrap; }
-  .hp-dhead-actions { flex-basis: 100%; a { width: 100%; justify-content: center; } }
+  .hp-dhead-actions { flex-basis: 100%; a, button { flex: 1; justify-content: center; } }
   .hp-dup-more { display: inline; }
   .hp-variants {
     .table-scroll { padding: 4px 10px 10px; }

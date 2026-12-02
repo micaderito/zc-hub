@@ -117,6 +117,34 @@ describe('HubProductsComponent', () => {
     expect(component.shape(detail(), 'tn')).toBe('2 productos');
   });
 
+  it('la publi Full va en el mismo producto, con su chip y sin "Vincular"', async () => {
+    const d = detail();
+    d.status = 'linked';
+    d.hasFull = true;
+    d.fullStock = 3;
+    d.ml.push({ itemId: 'MLA9', title: 'Cuaderno Rivadavia A4', format: 'simple', familyName: null, soldQuantity: 300, status: 'active', thumbnail: null, variantCount: 0, full: true });
+    d.rows = [
+      d.rows[0],
+      { sku: 'RIV-ROJ-FULL', duplicate: false, full: true, tn: null,
+        ml: { itemId: 'MLA9', variationId: null, variationName: null, title: 'Cuaderno', sku: 'RIV-ROJ-FULL', price: 8990, stock: 3, thumbnail: null } },
+    ];
+    hub.get.and.callFake(() => Promise.resolve(d));
+    hub.list.and.callFake(() => Promise.resolve({
+      rows: [summary({ status: 'linked', hasFull: true, fullStock: 3, mlCount: 2 })], total: 1,
+      counts: { all: 1, orphan: 0, duplicate: 0, desync: 0, only_ml: 0, only_tn: 0, linked: 1, full: 0 },
+      mlConnected: true, tnConnected: true, at: 1,
+    }));
+    await render();
+    expect(fixture.nativeElement.querySelector('.hp-item .hp-full').textContent).toContain('Full · 3');
+    component.open('ml:MLA1');
+    await render();
+    const text = fixture.nativeElement.textContent;
+    expect(text).toContain('Full · no sincroniza');
+    expect(text).toContain('Publi Full: su stock no se sincroniza con TN');
+    expect(fixture.nativeElement.querySelectorAll('.hp-pub.is-full').length).toBe(1);
+    expect(fixture.nativeElement.querySelectorAll('.hp-link').length).toBe(0, 'ni la fila Full ni las vinculadas ofrecen Vincular');
+  });
+
   it('marca el stock distinto entre canales', () => {
     const [linked, orphan] = detail().rows;
     expect(component.stockDiffers(linked)).toBeTrue();

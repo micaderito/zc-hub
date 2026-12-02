@@ -446,10 +446,11 @@ export async function importHubProduct(groupKey) {
   const mlDescriptions = {};
   let categoryName = '';
   let variationAttrIds = null;
-  if (group.ml.length) {
+  if (group.ml.some((p) => !p.full)) {
     const token = await getMlToken();
     if (!token) throw Object.assign(new Error('Mercado Libre no está conectado.'), { status: 409 });
-    for (const pub of group.ml) {
+    // La publi Full del producto no se edita desde acá: tiene su propio stock y se maneja aparte.
+    for (const pub of group.ml.filter((p) => !p.full)) {
       const { item, status } = await ml.getItemOrStatus(token, pub.itemId);
       if (!item) {
         if (status === 404) continue; // la publicación ya no existe: se edita lo que queda

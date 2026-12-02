@@ -12,6 +12,8 @@ export type DispatchTone = 'ok' | 'warn' | 'err' | 'neutral';
 
 export interface DispatchItem {
   sku: string | null;
+  /** Venta de una publi Full en preparación (SKU `-FULL`): sale de su reserva. */
+  full?: boolean;
   title: string;
   variation: string | null;
   qty: number;

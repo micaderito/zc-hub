@@ -163,3 +163,132 @@ export function computePrices(input, settings = DEFAULT_SETTINGS) {
     mlNet: mlNetReceived(ml, s),
   };
 }
+
+// ── Envíos Full de ML ─────────────────────────────────────────────────────────
+//
+// Una publi Full paga lo mismo que una normal (comisión, cargo fijo, envío gratis desde el umbral)
+// MÁS lo que cobra ML por tener la mercadería en su depósito y por ir a buscarla. Esos costos son
+// por unidad y entran al precio igual que los impuestos: se suman a lo que hay que netear antes de
+// dividir por (1 − comisión). Montos del centro de ayuda de ML (leídos 2026-12-01: ayuda/24253,
+// 15373, 19988); se editan en Ajustes porque cambian. Ver docs/plans/2026-12-01-ml-full-design.md.
+
+/** Tamaños de Full (medidas máximas del producto empaquetado). */
+export const FULL_SIZES = ['small', 'medium', 'large', 'xl'];
+
+export const DEFAULT_FULL_SETTINGS = {
+  /** Almacenamiento por unidad y por día, según tamaño. */
+  storagePerDay: { small: 0.75, medium: 2.4, large: 20, xl: 65 },
+  /** Recargo mensual por unidad de stock antiguo: de 4 a 6 meses / de 6 a 12 meses. */
+  oldStock4to6: { small: 350, medium: 470, large: 1355, xl: 4680 },
+  oldStock6to12: { small: 3250, medium: 4485, large: 18280, xl: 47840 },
+  /** Lo que cobra la colecta por retiro y cuántas unidades suelen ir en un retiro. */
+  pickupCost: 10813,
+  pickupUnits: 100,
+  /** Tamaño por defecto (un cuaderno A5 entra en mediano, no en pequeño de 15×20×20). */
+  defaultSize: 'medium',
+  /** Días en depósito cuando la publicación no tiene ventas para estimarlos. */
+  defaultDays: 60,
+};
+
+/** Funde la config guardada sobre los defaults (los montos por tamaño se funden por clave). */
+export function buildFullSettings(saved) {
+  const d = DEFAULT_FULL_SETTINGS;
+  const s = saved && typeof saved === 'object' ? saved : {};
+  const bySize = (key) => ({ ...d[key], ...(s[key] && typeof s[key] === 'object' ? s[key] : {}) });
+  const num = (v, def) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : def);
+  return {
+    storagePerDay: bySize('storagePerDay'),
+    oldStock4to6: bySize('oldStock4to6'),
+    oldStock6to12: bySize('oldStock6to12'),
+    pickupCost: num(s.pickupCost, d.pickupCost),
+    pickupUnits: Math.max(1, num(s.pickupUnits, d.pickupUnits)),
+    defaultSize: FULL_SIZES.includes(s.defaultSize) ? s.defaultSize : d.defaultSize,
+    defaultDays: Math.max(1, num(s.defaultDays, d.defaultDays)),
+  };
+}
+
+/**
+ * Días que se estima que tardan en venderse las unidades mandadas, al ritmo de ventas de la
+ * publicación. `null` si no hay ventas para estimarlo (se usa `defaultDays`).
+ */
+export function estimateFullDays(units, dailySales) {
+  const u = Math.max(0, Number(units) || 0);
+  const r = Number(dailySales) || 0;
+  if (!(r > 0) || !(u > 0)) return null;
+  return Math.ceil(u / r);
+}
+
+/**
+ * Costo extra por unidad de tenerla en Full.
+ * - Almacenamiento: las unidades se venden de a poco, así que una unidad promedio pasa la MITAD de
+ *   los días que tarda en venderse todo el envío.
+ * - Stock antiguo: desde los 120 días de esa unidad promedio, el recargo mensual que corresponda.
+ * - Colecta: el costo del retiro repartido entre las unidades que van en él (0 si la llevás vos).
+ * @returns {{ storage, oldStock, pickup, total, avgDays }}
+ */
+export function computeFullExtra({ size, days, selfDelivery = false } = {}, fullSettings = DEFAULT_FULL_SETTINGS) {
+  const f = buildFullSettings(fullSettings);
+  const sz = FULL_SIZES.includes(size) ? size : f.defaultSize;
+  const avgDays = Math.max(0, Number(days) || 0) / 2;
+  const storage = f.storagePerDay[sz] * avgDays;
+  const months4to6 = Math.min(2, Math.max(0, (avgDays - 120) / 30));
+  const months6to12 = Math.min(6, Math.max(0, (avgDays - 180) / 30));
+  const oldStock = f.oldStock4to6[sz] * months4to6 + f.oldStock6to12[sz] * months6to12;
+  const pickup = selfDelivery ? 0 : f.pickupCost / f.pickupUnits;
+  const round = (n) => Math.round(n);
+  return { storage: round(storage), oldStock: round(oldStock), pickup: round(pickup), total: round(storage + oldStock + pickup), avgDays };
+}
+
+/**
+ * Precio de la publi Full para netear `valorFinal`, pagando además `extra` por unidad. Es la misma
+ * cuenta de `computeMlPrice`: el extra entra al numerador igual que los impuestos.
+ */
+export function computeFullMlPrice(valorFinal, extra, settings = DEFAULT_SETTINGS) {
+  return computeMlPrice(valorFinal + Math.max(0, Number(extra) || 0), settings);
+}
+
+/** Lo que le queda a la vendedora por una venta Full a `price` (sin restar el costo del producto). */
+export function fullNetReceived(price, extra, settings = DEFAULT_SETTINGS) {
+  return mlNetReceived(price, settings) - Math.max(0, Number(extra) || 0);
+}
+
+/**
+ * Comparación para una variante: precio y ganancia de hoy (publi normal) vs. Full.
+ * - `current`:    hoy, en la publi normal.
+ * - `target`:     Full con la ganancia configurada en Precios (null sin costo cargado).
+ * - `keepProfit`: Full ganando lo MISMO que hoy en pesos (mismo neto por venta).
+ * - `samePrice`:  Full dejando el precio de hoy.
+ * - `jumps`:      saltos de precio (cargo fijo, envío gratis) entre el precio de hoy y el sugerido.
+ * Cada línea es `{ price, net, profit }`; `profit` = neto − costo del producto (null sin costo).
+ */
+export function compareFullPrice({ unitCost = null, marginPct = null, currentPrice, extra }, settings = DEFAULT_SETTINGS) {
+  const s = { ...DEFAULT_SETTINGS, ...settings };
+  const cost = unitCost != null && Number.isFinite(Number(unitCost)) ? Number(unitCost) : null;
+  const line = (price, net) => ({ price, net: Math.round(net), profit: cost == null ? null : Math.round(net - cost) });
+
+  const curNet = mlNetReceived(currentPrice, s);
+  const current = line(currentPrice, curNet);
+  const keepPrice = computeFullMlPrice(curNet, extra, s);
+  const keepProfit = line(keepPrice, fullNetReceived(keepPrice, extra, s));
+  let target = null;
+  if (cost != null) {
+    const price = computeFullMlPrice(computeValorFinal(cost, marginPct ?? 100), extra, s);
+    target = line(price, fullNetReceived(price, extra, s));
+  }
+  const samePrice = line(currentPrice, fullNetReceived(currentPrice, extra, s));
+
+  const suggested = target?.price ?? keepPrice;
+  const lo = Math.min(currentPrice, suggested);
+  const hi = Math.max(currentPrice, suggested);
+  const money = (n) => '$' + Number(n).toLocaleString('es-AR');
+  const jumps = [];
+  for (const t of s.tiers) {
+    if (Number.isFinite(t.maxPrice) && lo <= t.maxPrice && hi > t.maxPrice) {
+      jumps.push({ kind: 'tier', at: t.maxPrice, text: `Pasar de ${money(t.maxPrice)} cambia el cargo fijo de ML.` });
+    }
+  }
+  if (lo <= s.freeShippingThreshold && hi > s.freeShippingThreshold) {
+    jumps.push({ kind: 'free_shipping', at: s.freeShippingThreshold, text: `Desde ${money(s.freeShippingThreshold)} el envío gratis lo pagás vos.` });
+  }
+  return { current, target, keepProfit, samePrice, jumps };
+}

@@ -1,0 +1,212 @@
+@use 'mobile' as m;
+
+.fs-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+.fs-card {
+  width: 100%;
+  max-width: 44rem;
+  max-height: 90vh;
+  max-height: 90dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+
+  header {
+    padding: 1.1rem 1.1rem 0.6rem;
+    h2 { font-size: 0.95rem; font-weight: 600; margin: 0; display: flex; align-items: center; gap: 0.4rem; }
+    p { margin: 0.2rem 0 0; font-size: 0.78rem; color: var(--text-2); }
+  }
+
+  footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    padding: 0.75rem 1.1rem 1rem;
+    border-top: 0.5px solid var(--border);
+  }
+}
+
+.fs-steps {
+  list-style: none;
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  li { font-size: 0.72rem; padding: 0.2rem 0.55rem; border-radius: 999px; background: var(--surface-2); color: var(--text-3); }
+  li.on { background: var(--brand-bg); color: var(--brand); font-weight: 600; }
+}
+
+.fs-body {
+  overflow-y: auto;
+  padding: 0.4rem 1.1rem 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.fs-msg { margin: 0; padding: 1.5rem 0; font-size: 0.82rem; color: var(--text-3); text-align: center; }
+.fs-hint { margin: 0; font-size: 0.78rem; color: var(--text-2); line-height: 1.45; code { font-size: 0.75rem; } }
+.fs-field { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.75rem; color: var(--text-2); }
+.fs-error { margin: 0; font-size: 0.8rem; color: var(--danger, var(--err)); }
+
+.fs-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+
+.fs-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 4.5rem 8.5rem 5rem;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0.7rem;
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius-md);
+  &.off { background: var(--surface-2); .fs-name b { color: var(--text-2); } }
+}
+
+.fs-check {
+  width: 1.35rem;
+  height: 1.35rem;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--brand-contrast, #fff);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  // Fijo en hover/foco: el estilo global de botón lo pintaba (y en iOS el hover queda pegado).
+  &[aria-checked='false'], &[aria-checked='false']:hover, &[aria-checked='false']:focus { background: var(--surface); }
+  &[aria-checked='true'], &[aria-checked='true']:hover, &[aria-checked='true']:focus { background: var(--brand); border-color: var(--brand); }
+  &:disabled { opacity: 0.4; cursor: default; }
+}
+
+.fs-name {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+  b { width: 100%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  code { font-size: 0.72rem; }
+}
+.fs-arrow { color: var(--text-3); font-size: 0.75rem; }
+.fs-blocked { font-size: 0.72rem; color: var(--warn); }
+
+.fs-num {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.1rem;
+  small { font-size: 0.65rem; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.03em; }
+  b { font-size: 0.95rem; font-variant-numeric: tabular-nums; }
+  .muted { color: var(--text-3); }
+}
+
+.fs-stepper {
+  display: inline-flex;
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--radius-sm, 6px);
+  overflow: hidden;
+  button { width: 1.8rem; border: none; background: var(--surface-2); color: var(--text); font-size: 1rem; cursor: pointer; }
+  button:disabled { opacity: 0.4; cursor: default; }
+  input {
+    width: 2.8rem;
+    border: none;
+    text-align: center;
+    font: inherit;
+    font-weight: 600;
+    background: var(--surface);
+    color: var(--text);
+    -moz-appearance: textfield;
+    &::-webkit-inner-spin-button, &::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  }
+}
+
+.fs-why { grid-column: 2 / -1; margin: 0; font-size: 0.72rem; color: var(--text-3); }
+
+.fs-plan, .fs-prog {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  li { display: flex; gap: 0.6rem; padding: 0.6rem 0; border-top: 0.5px solid var(--border); font-size: 0.8rem; }
+  li:first-child { border-top: none; }
+  i { font-size: 1.1rem; color: var(--brand); flex-shrink: 0; }
+  b { display: block; font-weight: 600; }
+  span { color: var(--text-2); font-size: 0.76rem; }
+  code { font-size: 0.72rem; }
+}
+.fs-prog {
+  li.ok i { color: var(--ok); }
+  li.error i { color: var(--err); }
+  li.pending i { color: var(--text-3); }
+}
+.fs-msg-top {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-2);
+  .ok { color: var(--ok); }
+  .err { color: var(--warn); }
+}
+
+// Paso "Precio Full"
+.fs-inline { display: flex; align-items: center; gap: 0.5rem; font-size: 0.8rem; cursor: pointer; }
+.fs-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.7rem;
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.fs-qhead { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.82rem; code { font-size: 0.72rem; } }
+.fs-qinputs { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: 0.6rem; }
+.fs-extra { margin: 0; font-size: 0.76rem; color: var(--text-2); line-height: 1.45; }
+.fs-warn { margin: 0; font-size: 0.74rem; color: var(--warn); display: flex; gap: 0.3rem; align-items: flex-start; }
+.fs-cmp {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.76rem;
+  th { font-size: 0.65rem; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.03em; text-align: left; padding: 0.25rem 0.35rem; }
+  td { padding: 0.35rem; border-top: 0.5px solid var(--border); }
+  .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  tr.hl td { background: var(--brand-bg); font-weight: 600; }
+}
+.fs-apply { display: flex; flex-direction: column; gap: 0.5rem; padding-top: 0.4rem; border-top: 0.5px solid var(--border); }
+.fs-price input { max-width: 10rem; }
+
+@include m.sheet('.fs-backdrop', '.fs-card', '.fs-card footer');
+
+// Celular: cada variante es una tarjeta — tilde + nombre arriba, los tres números en una fila abajo.
+@include m.phone {
+  .fs-row {
+    display: flex;
+    flex-wrap: wrap;
+    .fs-name { flex: 1 1 calc(100% - 2.5rem); }
+    .fs-num { flex: 1 1 0; align-items: flex-start; }
+    .fs-why { flex-basis: 100%; }
+  }
+  footer .zc-btn { flex: 1; }
+  .fs-qinputs { grid-template-columns: 1fr; }
+  .fs-cmp { font-size: 0.72rem; td:first-child { white-space: normal; } }
+  .fs-price input { max-width: none; }
+}
+
+@include m.touch {
+  .fs-stepper button { width: 2.5rem; min-height: 2.5rem; }
+  .fs-check { width: 1.75rem; height: 1.75rem; }
+}
