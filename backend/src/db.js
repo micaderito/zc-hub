@@ -138,6 +138,18 @@ export async function initDb() {
       `);
     });
 
+    // 2026-11-23: las cancelaciones tienen su propio origen ('cancelacion'), aparte de las
+    // devoluciones aprobadas. Hasta acá las dos se guardaban como 'devolucion' y el filtro
+    // "Devoluciones" del Historial mezclaba cancelaciones con devoluciones.
+    await runOnceMigration(p, '2026-11-23_split_source_cancelacion', async (client) => {
+      await client.query(`
+        UPDATE sync_audit
+        SET source = 'cancelacion'
+        WHERE source = 'devolucion'
+          AND product_label IN ('Cancelación ML', 'Cancelación TN')
+      `);
+    });
+
     await p.query(`
       CREATE TABLE IF NOT EXISTS sync_pending_returns (
         id SERIAL PRIMARY KEY,
@@ -939,6 +951,20 @@ export async function initDb() {
     `);
     await p.query(`DELETE FROM publication_edits WHERE status IN ('done', 'discarded') AND updated_at < NOW() - INTERVAL '30 days'`);
 
+    // Cada cambio de SKU que se propagó a todo el hub (renameSkuEverywhere): de qué a qué, desde
+    // dónde se detectó y lo que se descartó porque el SKU nuevo ya tenía el suyo (gana el nuevo).
+    await p.query(`
+      CREATE TABLE IF NOT EXISTS sku_renames (
+        id SERIAL PRIMARY KEY,
+        from_sku VARCHAR(128) NOT NULL,
+        to_sku VARCHAR(128) NOT NULL,
+        source VARCHAR(16),
+        moved_json TEXT,
+        discarded_json TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
     return true;
   } catch (e) {
     console.error('DB init error:', e.message);
@@ -1080,6 +1106,17 @@ export async function releaseOrderProcessingClaim(channelSale, orderId, operatio
 }
 
 /**
+ * Origen con el que se guarda una fila del historial. Una tarea de la cola encolada antes de que
+ * existiera 'cancelacion' (2026-11-23) todavía trae 'devolucion' con el label "Cancelación ML/TN":
+ * el label es el que dice qué pasó.
+ */
+export function normalizeAuditSource(source, productLabel) {
+  const s = source || 'venta';
+  if (s === 'devolucion' && /^cancelaci[oó]n\b/i.test(String(productLabel || ''))) return 'cancelacion';
+  return s;
+}
+
+/**
  * Registra una línea del historial de sincronización.
  * @param {object} row - { channelSale, orderId, packId?, sku, productLabel?, productDisplay?, quantity, updatedChannel, stockBefore, stockAfter, saleItemId?, notificationPayload? }
  * orderId = id de la orden individual (ML: order.id; TN: order id).
@@ -1097,12 +1134,12 @@ export async function insertAuditLog(row) {
     const payloadStr = row.notificationPayload != null
       ? (typeof row.notificationPayload === 'string' ? row.notificationPayload : JSON.stringify(row.notificationPayload))
       : null;
-    const source = row.source || 'venta';
+    const source = normalizeAuditSource(row.source, row.productLabel);
     // Un cambio manual (o uno externo, hecho desde el panel del canal) no nace de una orden: no
     // tiene canal de venta, nº de orden ni cantidad vendida. Esos campos van NULL; el qué pasó lo
     // cuentan stock_before/stock_after. Las filas de venta mantienen los defaults de siempre ('' y
     // 0) para no cambiar lo ya guardado.
-    const fromSale = source === 'venta' || source === 'devolucion';
+    const fromSale = source === 'venta' || source === 'devolucion' || source === 'cancelacion';
     await p.query(
       `INSERT INTO sync_audit (channel_sale, order_id, pack_id, sale_item_id, sku, product_label, product_display, quantity, updated_channel, stock_before, stock_after, notification_payload, source, actor)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
@@ -1173,7 +1210,7 @@ export async function attributeStockChangeToSale(args) {
         )
         RETURNING id`,
       [
-        args.source || 'venta',
+        normalizeAuditSource(args.source, args.productLabel),
         args.productLabel ?? null,
         args.productDisplay ?? null,
         args.channelSale ?? null,
@@ -1205,7 +1242,7 @@ const AUDIT_COLUMNS = `id, channel_sale AS "channelSale", order_id AS "orderId",
  * 'externo' = cambio detectado en ML/TN que no corresponde a ninguna venta ni escritura del hub
  * (típicamente lo editaron desde el panel del canal).
  */
-export const AUDIT_SOURCES = ['venta', 'manual', 'devolucion', 'externo'];
+export const AUDIT_SOURCES = ['venta', 'manual', 'cancelacion', 'devolucion', 'externo'];
 
 function mapAuditRow(r) {
   return {
@@ -1221,7 +1258,7 @@ function mapAuditRow(r) {
  * @param {number} limit
  * @param {number} offset
  * @param {string} [search] - nº de venta (pack_id), nº de orden (order_id), id. ítem (sale_item_id) o SKU; busca en los cuatro.
- * @param {string} [source] - filtra por origen ('venta' | 'manual' | 'devolucion'); vacío = todos.
+ * @param {string} [source] - filtra por origen ('venta' | 'manual' | 'cancelacion' | 'devolucion' | 'externo'); vacío = todos.
  */
 export async function getAuditLog(limit = 100, offset = 0, search = '', source = '') {
   const p = getPool();
@@ -3420,6 +3457,66 @@ async function withDepositoTx(name, fn, fallback) {
   }
 }
 
+// ── Cambio de SKU: se propaga a todo el hub ─────────────────────────────────
+// Lo que el hub guarda por SKU con clave única: si el SKU nuevo ya tiene la fila, gana la suya y la
+// del viejo se descarta (queda en sku_renames.discarded_json). `keys` = el resto de la clave.
+const SKU_KEYED_TABLES = [
+  { table: 'product_costs', col: 'sku', keys: [] },
+  { table: 'price_overrides', col: 'sku', keys: ['channel'] },
+  { table: 'sku_code_map', col: 'sku', keys: ['supplier'] },
+  { table: 'stock_alerts', col: 'sku', keys: [] },
+  { table: 'pack_skus', col: 'sku', keys: [] },
+  { table: 'product_suppliers', col: 'target_id', keys: ['supplier_key'], filter: "target_type = 'sku'" },
+  { table: 'restock_order_overrides', col: 'target_id', keys: [], filter: "target_type = 'sku'" },
+  { table: 'restock_dismissed', col: 'sku', keys: [] },
+];
+// Sin clave única (filas del depósito e historial): se pasan todas al SKU nuevo. product_packs.sku
+// NO va: es el código del proveedor para el pack, no un SKU de canal.
+const SKU_PLAIN_TABLES = [
+  'deposito_stock', 'sync_audit', 'price_audit', 'stock_notifications', 'sync_pending_returns',
+  'ml_sales_items', 'price_apply_items', 'supplier_order_lines',
+];
+
+/**
+ * Pasa todo lo que el hub tiene en el SKU `from` al SKU `to`, en una transacción. Idempotente:
+ * correrlo de nuevo no encuentra nada en `from`. Devuelve `{ moved, discarded }` por tabla, o
+ * `null` si no hay base o falló (se loguea; el cambio de SKU en el canal ya está hecho igual).
+ */
+export async function renameSkuEverywhere(from, to, source = null) {
+  const a = String(from || '').trim();
+  const b = String(to || '').trim();
+  if (!a || !b || a === b) return null;
+  return withDepositoTx('renameSkuEverywhere', async (client) => {
+    const moved = {};
+    const discarded = {};
+    for (const { table, col, keys, filter } of SKU_KEYED_TABLES) {
+      const f = filter ? ` AND ${filter}` : '';
+      const f2 = filter ? ` AND ${filter.replace(/(\w+) =/, 't2.$1 =')}` : '';
+      const sameKey = keys.map((k) => ` AND t2.${k} = ${table}.${k}`).join('');
+      const up = await client.query(
+        `UPDATE ${table} SET ${col} = $2
+          WHERE ${col} = $1${f}
+            AND NOT EXISTS (SELECT 1 FROM ${table} t2 WHERE t2.${col} = $2${f2}${sameKey})`,
+        [a, b]
+      );
+      if (up.rowCount) moved[table] = up.rowCount;
+      const del = await client.query(`DELETE FROM ${table} WHERE ${col} = $1${f} RETURNING *`, [a]);
+      if (del.rowCount) discarded[table] = del.rows;
+    }
+    for (const table of SKU_PLAIN_TABLES) {
+      const up = await client.query(`UPDATE ${table} SET sku = $2 WHERE sku = $1`, [a, b]);
+      if (up.rowCount) moved[table] = up.rowCount;
+    }
+    if (Object.keys(moved).length || Object.keys(discarded).length) {
+      await client.query(
+        `INSERT INTO sku_renames (from_sku, to_sku, source, moved_json, discarded_json) VALUES ($1, $2, $3, $4, $5)`,
+        [a, b, source, JSON.stringify(moved), Object.keys(discarded).length ? JSON.stringify(discarded) : null]
+      );
+    }
+    return { moved, discarded };
+  }, null);
+}
+
 async function insertDepositoMovement(client, item, kind, delta, actor) {
   await client.query(
     `INSERT INTO deposito_movements (item_id, kind, delta, quantity_after, label, unit, actor)
@@ -3428,15 +3525,36 @@ async function insertDepositoMovement(client, item, kind, delta, actor) {
   );
 }
 
-/** Alta de una fila de depósito (producto vinculado a un SKU o insumo de embalaje). */
+/**
+ * Alta de una fila de depósito (producto vinculado a un SKU o insumo de embalaje). Un producto en 0
+ * no se lista (`GET /api/deposito`), así que volver a darlo de alta reusa esa fila en vez de dejar
+ * una segunda escondida con el mismo SKU: el historial sigue en una sola fila.
+ */
 export async function createDepositoItem(data = {}, actor = null) {
   return withDepositoTx('createDepositoItem', async (client) => {
+    const quantity = Number.isFinite(Number(data.quantity)) ? Number(data.quantity) : 0;
+    if ((data.itemType || 'producto') === 'producto' && data.sku) {
+      const empty = await client.query(
+        `SELECT id FROM deposito_stock WHERE sku = $1 AND item_type = 'producto' AND quantity <= 0
+         ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`,
+        [data.sku]
+      );
+      if (empty.rows[0]) {
+        const u = await client.query(
+          `UPDATE deposito_stock SET label = $2, quantity = $3, unit = $4, notes = $5, updated_at = NOW()
+           WHERE id = $1 ${DEPOSITO_RETURNING}`,
+          [empty.rows[0].id, data.label, quantity, data.unit || 'unidades', data.notes || null]
+        );
+        const item = mapDepositoItem(u.rows[0]);
+        if (item.quantity !== 0) await insertDepositoMovement(client, item, 'alta', item.quantity, actor);
+        return item;
+      }
+    }
     const r = await client.query(
       `INSERT INTO deposito_stock (sku, label, item_type, quantity, unit, notes)
        VALUES ($1, $2, $3, $4, $5, $6) ${DEPOSITO_RETURNING}`,
       [
-        data.sku || null, data.label, data.itemType || 'producto',
-        Number.isFinite(Number(data.quantity)) ? Number(data.quantity) : 0,
+        data.sku || null, data.label, data.itemType || 'producto', quantity,
         data.unit || 'unidades', data.notes || null,
       ]
     );

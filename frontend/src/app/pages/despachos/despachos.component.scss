@@ -78,6 +78,16 @@
   .sk-thumb, .sk-line { animation: none; }
 }
 
+/* Buscador (escritorio y celu) + aviso de resultados */
+.ds-search { max-width: 460px; margin-bottom: 12px; }
+.ds-search-result {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  background: var(--brand-bg); color: var(--text); border-radius: 8px;
+  padding: 8px 12px; font-size: 12.5px; margin-bottom: 11px;
+  > i { color: var(--brand); }
+  > span { flex: 1; min-width: 0; }
+}
+
 /* KPIs */
 .ds-kpis {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px;
@@ -217,18 +227,7 @@
     & + li { border-top: 0.5px solid var(--border); }
   }
 }
-.thumb-btn {
-  --thumb-size: 56px;
-  position: relative; padding: 0; border: none; background: none; cursor: zoom-in; border-radius: var(--radius-sm);
-  flex-shrink: 0;
-  &:disabled { cursor: default; }
-  .zoom {
-    position: absolute; right: 3px; bottom: 3px; width: 18px; height: 18px; border-radius: 50%;
-    background: var(--surface); color: var(--text-2); font-size: 11px;
-    display: flex; align-items: center; justify-content: center; border: 0.5px solid var(--border);
-  }
-  @include m.hover { &:hover:not(:disabled) .zoom { color: var(--brand); border-color: var(--brand); } }
-}
+.it-thumb { --thumb-size: 56px; }
 .it-body { flex: 1; min-width: 0; }
 .it-title { font-size: 13px; color: var(--text); }
 .it-sub {
@@ -242,16 +241,6 @@
   &.many { color: var(--text); font-weight: 600; font-size: 18px; }
 }
 
-@media (max-width: 640px) {
-  :host { padding: 14px 16px 90px; }
-  .ds-progress { margin: -14px -16px 11px; }
-  .pk-chips { margin-left: 0; width: 100%; }
-  .thumb-btn { --thumb-size: 48px; }
-}
-
-/* Botón grande de "Preparado" al pie de cada paquete: solo en el celular */
-.pk-done { display: none; }
-
 @include m.touch {
   .btn, .btn.small, .link { min-height: 40px; }
   .sec-toggle { min-height: 40px; }
@@ -260,27 +249,25 @@
   .pk-check input { width: 22px; height: 22px; }
 }
 
+/* iPad vertical: los 4 números en una fila (con auto-fit quedaban 3 + 1). */
+@include m.tablet-down {
+  .ds-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+/* Celular: la lista es `zc-despachos-phone`; acá solo el encabezado chico de la página. */
 @include m.phone {
-  .ds-progress { top: var(--zc-topbar-h); }
-  .ds-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-  .kpi {
-    padding: 8px; min-width: 0;
-    span { font-size: 12px; line-height: 1.2; }
-    b { font-size: 18px; }
-  }
-  .ds-toolbar { flex-direction: column; align-items: stretch; }
-  .tabs {
-    display: flex;
-    button { flex: 1; justify-content: center; min-height: 40px; padding: 6px 8px; }
-  }
-  .filters { @include m.scroll-row; }
-  .ch, .st, .count { font-size: 12px; }
-  .pk-done {
-    display: flex; align-items: center; justify-content: center; gap: 6px;
-    width: 100%; min-height: 44px; margin-top: 10px;
-    font: inherit; font-size: 14px; font-weight: 500; cursor: pointer;
-    border-radius: var(--radius-md); border: 0.5px solid var(--ok);
-    background: var(--ok); color: var(--surface);
-    &.undo { background: var(--surface); color: var(--ok); }
-  }
+  :host { padding: 12px 16px 90px; }
+  .ds-progress { top: var(--zc-topbar-h); margin: -12px -16px 9px; }
+  .ds-search { max-width: none; margin-bottom: 10px; }
+}
+.ds-phone-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px;
+  p { margin: 0; font-size: 0.8rem; color: var(--text-2); min-width: 0; }
+}
+.ds-icon-btn {
+  width: 40px; height: 40px; flex-shrink: 0; border-radius: 12px; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 1.15rem;
+  border: 0.5px solid var(--border); background: var(--surface); color: var(--text);
+  &:disabled { opacity: 0.45; cursor: default; }
+  &.busy:disabled { opacity: 1; cursor: progress; background: var(--brand-bg); border-color: var(--brand); color: var(--brand); }
 }

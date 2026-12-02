@@ -2,54 +2,90 @@
   @if (busy() || query.isLoading()) {
     <div class="ds-progress" role="progressbar" aria-label="Actualizando pedidos"><span></span></div>
   }
-  <header class="ds-head">
-    <div>
-      <h1>Para preparar</h1>
+  @if (phone()) {
+    <header class="ds-phone-head">
       <p>
         <span class="cap">{{ todayLabel() }}</span>
         @if (busy()) {
-          <span class="ds-updating"><i class="ti ti-loader-2 spin" aria-hidden="true"></i> Actualizando con ML y TN…</span>
-        } @else if (generatedAt()) { · actualizado {{ timeAgo(generatedAt()) }} }
-        @if (notesLoading() && !busy()) {
-          <span class="ds-updating"><i class="ti ti-loader-2 spin" aria-hidden="true"></i> Cargando notas de ML…</span>
-        }
+          <span class="ds-updating"><i class="ti ti-loader-2 spin" aria-hidden="true"></i> Actualizando…</span>
+        } @else if (notesLoading()) {
+          <span class="ds-updating"><i class="ti ti-loader-2 spin" aria-hidden="true"></i> Notas de ML…</span>
+        } @else if (generatedAt()) { · {{ timeAgo(generatedAt()) }} }
       </p>
-    </div>
-    <button type="button" class="btn" [class.busy]="busy()" (click)="refresh()" [disabled]="busy() || query.isLoading()">
-      <i class="ti ti-refresh" [class.spin]="busy()" aria-hidden="true"></i> {{ busy() ? 'Actualizando…' : 'Actualizar' }}
-    </button>
-  </header>
-
-  <div class="ds-kpis">
-    <div class="kpi" [class.err]="counts().overdue > 0">
-      <span>Atrasados</span><b>{{ counts().overdue }}</b>
-    </div>
-    <div class="kpi"><span>Para hoy</span><b>{{ counts().today }}</b></div>
-    <div class="kpi"><span>Próximos días</span><b>{{ counts().upcoming }}</b></div>
-    <div class="kpi"><span>Productos a armar hoy</span><b>{{ counts().toPrepare }}</b></div>
-  </div>
-
-  <div class="ds-toolbar">
-    <div class="tabs" role="tablist">
-      <button type="button" role="tab" [class.on]="tab() === 'today'" [attr.aria-selected]="tab() === 'today'" (click)="tab.set('today')">
-        Hoy <span class="count">{{ counts().today }}</span>
+      <button type="button" class="ds-icon-btn" [class.busy]="busy()" (click)="refresh()" [disabled]="busy() || query.isLoading()" aria-label="Actualizar">
+        <i class="ti ti-refresh" [class.spin]="busy()" aria-hidden="true"></i>
       </button>
-      <button type="button" role="tab" [class.on]="tab() === 'upcoming'" [attr.aria-selected]="tab() === 'upcoming'" (click)="tab.set('upcoming')">
-        Próximos días <span class="count">{{ counts().upcoming }}</span>
+    </header>
+    <zc-search-bar class="ds-search" [value]="searchInput()" (valueChange)="searchInput.set($event)"
+                   placeholder="Buscar por nro de venta, SKU, comprador o producto" ariaLabel="Buscar paquetes" />
+  } @else {
+    <header class="ds-head">
+      <div>
+        <h1>Para preparar</h1>
+        <p>
+          <span class="cap">{{ todayLabel() }}</span>
+          @if (busy()) {
+            <span class="ds-updating"><i class="ti ti-loader-2 spin" aria-hidden="true"></i> Actualizando con ML y TN…</span>
+          } @else if (generatedAt()) { · actualizado {{ timeAgo(generatedAt()) }} }
+          @if (notesLoading() && !busy()) {
+            <span class="ds-updating"><i class="ti ti-loader-2 spin" aria-hidden="true"></i> Cargando notas de ML…</span>
+          }
+        </p>
+      </div>
+      <button type="button" class="btn" [class.busy]="busy()" (click)="refresh()" [disabled]="busy() || query.isLoading()">
+        <i class="ti ti-refresh" [class.spin]="busy()" aria-hidden="true"></i> {{ busy() ? 'Actualizando…' : 'Actualizar' }}
       </button>
-      <button type="button" role="tab" [class.on]="tab() === 'all'" [attr.aria-selected]="tab() === 'all'" (click)="tab.set('all')">Todo</button>
+    </header>
+
+    <zc-search-bar class="ds-search" [value]="searchInput()" (valueChange)="searchInput.set($event)"
+                   placeholder="Buscar por nro de venta, SKU, comprador o producto" ariaLabel="Buscar paquetes" />
+
+    <div class="ds-kpis">
+      <div class="kpi" [class.err]="counts().overdue > 0">
+        <span>Atrasados</span><b>{{ counts().overdue }}</b>
+      </div>
+      <div class="kpi"><span>Para hoy</span><b>{{ counts().today }}</b></div>
+      <div class="kpi"><span>Próximos días</span><b>{{ counts().upcoming }}</b></div>
+      <div class="kpi"><span>Productos a armar hoy</span><b>{{ counts().toPrepare }}</b></div>
     </div>
-    <div class="filters">
-      <button type="button" class="fchip" [class.on]="channel() === 'all'" (click)="channel.set('all')">Todos</button>
-      <button type="button" class="fchip" [class.on]="channel() === 'ml'" (click)="channel.set('ml')"><span class="dot ml" aria-hidden="true"></span> ML</button>
-      <button type="button" class="fchip" [class.on]="channel() === 'tn'" (click)="channel.set('tn')"><i class="ti ti-shopping-bag tn-ico" aria-hidden="true"></i> TN</button>
-      <label class="fchip check">
-        <input type="checkbox" [checked]="hidePrepared()" (change)="hidePrepared.set(!hidePrepared())" />
-        Ocultar preparados
-        @if (counts().prepared) { <span class="count">{{ counts().prepared }}</span> }
-      </label>
+
+    <div class="ds-toolbar">
+      <div class="tabs" role="tablist">
+        <button type="button" role="tab" [class.on]="activeTab() === 'today'" [attr.aria-selected]="activeTab() === 'today'" (click)="setTab('today')">
+          Hoy <span class="count">{{ counts().today }}</span>
+        </button>
+        <button type="button" role="tab" [class.on]="activeTab() === 'upcoming'" [attr.aria-selected]="activeTab() === 'upcoming'" (click)="setTab('upcoming')">
+          Próximos días <span class="count">{{ counts().upcoming }}</span>
+        </button>
+        <button type="button" role="tab" [class.on]="activeTab() === 'all'" [attr.aria-selected]="activeTab() === 'all'" (click)="setTab('all')">Todo</button>
+      </div>
+      <div class="filters">
+        <button type="button" class="fchip" [class.on]="channel() === 'all'" (click)="channel.set('all')">Todos</button>
+        <button type="button" class="fchip" [class.on]="channel() === 'ml'" (click)="channel.set('ml')"><span class="dot ml" aria-hidden="true"></span> ML</button>
+        <button type="button" class="fchip" [class.on]="channel() === 'tn'" (click)="channel.set('tn')"><i class="ti ti-shopping-bag tn-ico" aria-hidden="true"></i> TN</button>
+        <label class="fchip check">
+          <input type="checkbox" [checked]="hidePrepared()" (change)="hidePrepared.set(!hidePrepared())" />
+          Ocultar preparados
+          @if (counts().prepared) { <span class="count">{{ counts().prepared }}</span> }
+        </label>
+      </div>
     </div>
-  </div>
+
+  }
+
+  @if (searching() && !query.isLoading()) {
+    <div class="ds-search-result" role="status">
+      <i class="ti ti-search" aria-hidden="true"></i>
+      <span>
+        @if (searchCount()) {
+          {{ searchCount() }} {{ searchCount() === 1 ? 'paquete' : 'paquetes' }} para «{{ search() }}» · en todas las fechas
+        } @else {
+          Ningún paquete coincide con «{{ search() }}»@if (channel() !== 'all') { en {{ channel() === 'ml' ? 'Mercado Libre' : 'Tienda Nube' }} }
+        }
+      </span>
+      <button type="button" class="link" (click)="clearSearch()">Limpiar</button>
+    </div>
+  }
 
   @if (errors().ml) {
     <div class="ds-alert"><i class="ti ti-alert-circle" aria-hidden="true"></i> No se pudo leer Mercado Libre: {{ errors().ml }}</div>
@@ -76,6 +112,24 @@
     </div>
   } @else if (query.isError()) {
     <div class="ds-alert">No se pudo cargar la lista. <button type="button" class="link" (click)="refresh()">Reintentar</button></div>
+  } @else if (phone()) {
+    <zc-despachos-phone
+      [sections]="sections()"
+      [cancelled]="showCancelled() ? cancelled() : []"
+      [counts]="counts()"
+      [tab]="activeTab()"
+      [searching]="searching()"
+      [channel]="channel()"
+      [hidePrepared]="hidePrepared()"
+      [showDispatched]="showDispatched()"
+      [today]="today()"
+      (tabChange)="setTab($event)"
+      (channelChange)="channel.set($event)"
+      (hidePreparedChange)="hidePrepared.set($event)"
+      (showDispatchedChange)="showDispatched.set($event)"
+      (togglePrepared)="togglePrepared($event)"
+      (dismissCancelled)="dismissCancelled($event)"
+    />
   } @else {
     @if (showCancelled()) {
       <section class="ds-cancelled" aria-label="Cancelados">
@@ -101,7 +155,7 @@
       </section>
     }
 
-    @if (!pendingSections().length && !showCancelled()) {
+    @if (!pendingSections().length && !showCancelled() && !searching()) {
       <div class="ds-empty">
         <i class="ti ti-circle-check" aria-hidden="true"></i>
         <p>
@@ -150,7 +204,7 @@
                 <span class="pk-sale">{{ saleLabel(p) }}</span>
               }
               <span class="pk-meta">
-                @if (p.buyer) { {{ p.buyer }} }
+                @if (buyerLabel(p); as who) { {{ who }} }
                 @if (p.city) { · {{ p.city }} }
                 @if (units(p) > 1) { · {{ units(p) }} productos }
               </span>
@@ -184,10 +238,8 @@
             <ul class="pk-items">
               @for (it of p.items; track $index) {
                 <li>
-                  <button type="button" class="thumb-btn" (click)="openPhoto(p, it)" [attr.aria-label]="'Ver foto de ' + it.title" [disabled]="!it.pictures.length && !it.thumb">
-                    <zc-product-thumb [src]="it.thumb" />
-                    @if (it.pictures.length || it.thumb) { <span class="zoom" aria-hidden="true"><i class="ti ti-zoom-in"></i></span> }
-                  </button>
+                  <zc-product-thumb class="it-thumb" [src]="it.thumb || it.pictures[0]" [photos]="it.pictures" [title]="it.title"
+                                    [subtitle]="(it.variation ? it.variation + ' · ' : '') + (it.sku ? 'SKU ' + it.sku : '') + ' · ×' + it.qty" />
                   <div class="it-body">
                     <div class="it-title">{{ it.title }}</div>
                     <div class="it-sub">
@@ -200,11 +252,6 @@
                 </li>
               }
             </ul>
-            @if (p.bucket !== 'dispatched') {
-              <button type="button" class="pk-done" [class.undo]="p.preparedAt" (click)="togglePrepared(p)">
-                @if (p.preparedAt) { <i class="ti ti-arrow-back-up" aria-hidden="true"></i> Preparado ✓ (deshacer) } @else { <i class="ti ti-check" aria-hidden="true"></i> Marcar preparado }
-              </button>
-            }
           </article>
         }
         }
@@ -213,11 +260,3 @@
   }
 </div>
 
-@if (lightbox(); as lb) {
-  <zc-photo-lightbox
-    [photos]="lb.item.pictures.length ? lb.item.pictures : (lb.item.thumb ? [lb.item.thumb] : [])"
-    [title]="lb.item.title"
-    [subtitle]="(lb.item.variation ? lb.item.variation + ' · ' : '') + (lb.item.sku ? 'SKU ' + lb.item.sku : '') + ' · ×' + lb.item.qty"
-    (closed)="lightbox.set(null)"
-  />
-}

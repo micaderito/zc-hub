@@ -23,6 +23,13 @@ sincroniza stock por webhooks y permite crear productos en ambos canales de una 
   proyecta (`single_with_variants` o `one_per_variant`). El mapeo SKU↔SKU vive por debajo.
   Modelo en `frontend/src/app/pages/crear-producto/product-draft.model.ts`.
 - Iconos: Tabler webfont, solo outline (`ti ti-…`).
+- **Fotos de producto: siempre `<zc-product-thumb>`** (`shared/components/product-thumb/`), nunca
+  un `<img>` suelto. Al tocarla abre la foto en grande (`zc-photo-lightbox`, colgado de `<body>` por
+  `PhotoLightboxService`, así un click no le llega a la fila/label de atrás y Esc no cierra el modal
+  de abajo). `photos` para recorrer varias, `title`/`subtitle` para el zoom, `zoomSrc` si la grande no
+  sale de la URL (las de ML pasan de `-I` a `-O` solas, `largePhotoUrl`). `zoom="badge"` donde tocar
+  la foto ya hace otra cosa (opción de un buscador, selector de fotos): ahí solo la lupita abre el
+  zoom; `zoom="none"` sin zoom. Tamaño con `--thumb-size`, radio con `--thumb-radius`.
 
 ## Particularidades de la API de Mercado Libre
 
@@ -190,6 +197,13 @@ De paso se encontró que el filtro **"Devoluciones" del Historial** (`sync.compo
 en `sync_audit` — todo caía al default `'venta'`. Se agregó en los 4 puntos donde se restaura
 stock por cancelación o devolución aprobada, así el filtro que ya existía en la UI queda con datos.
 
+**Cancelación ≠ devolución** (2026-11-23): las restauraciones por orden cancelada (`Cancelación
+ML`/`Cancelación TN`) se guardan con `source: 'cancelacion'` y tienen su propio filtro
+"Cancelaciones" y tag en el Historial; `'devolucion'` queda solo para "Devolución aprobada"
+(`approvePendingReturn`). La migración `2026-11-23_split_source_cancelacion` reetiquetó las filas
+viejas por `product_label`, y `normalizeAuditSource` (`db.js`) corrige las tareas de la cola
+encoladas antes con `'devolucion'`.
+
 ### Cola de tareas (`ml_pending_tasks`): locks que vencen
 
 El worker (`backend/src/lib/mlTaskQueue.js`, tick cada 500 ms, espaciado hasta 5 s con la cola
@@ -233,6 +247,12 @@ insumo no resucita en cada reinicio del backend.
 
 El ajuste rápido de cantidad (`PATCH /:id/ajustar`, botones +/-1 de la tabla) es un delta sobre el
 valor guardado, no pisa un valor absoluto — evita que dos clics simultáneos se pisen entre sí.
+
+**Productos en 0 no se listan** (2026-11-23): `GET /api/deposito` (`isListedDepositoItem`) y el
+front esconden las filas `producto` con cantidad 0 — escritorio y celu, siempre (sin tilde para
+verlas, a pedido de la usuaria). No se borran: el historial queda y volver a darlo de alta con ese
+SKU **reusa la fila en 0** (`createDepositoItem`) en vez de dejar otra escondida. El embalaje en 0 sí
+se ve (es el aviso de que hay que comprar). Un 0 no cambia `getDepositoStockBySku`.
 
 **Historial por fila** (2026-11-17, `deposito_movements`): cada alta, ajuste (+/−), cambio de
 cantidad al editar y baja deja una fila con `delta`, `quantity_after` y quién (`req.user.username`),
@@ -352,6 +372,21 @@ Cola ML, que alimentan los contadores). `historial/`, `devoluciones/` y `cola/` 
 solo mientras se ven: Devoluciones crawlea ML al montarse (una vez por apertura, igual que antes). La
 base de estilos va sin encapsulación bajo `:where(.sync-page)`; cada pestaña trae lo suyo. Fixtures de
 los specs en `sync.testing.ts`.
+
+**En el celular** (2026-11-20, prototipo `docs/prototype/sync-mobile.html`, opción B): sin pestañas.
+`SyncComponent` elige con `mediaSignal(PHONE_QUERY)` y muestra `zc-sync-phone` (`phone/`): tres números
+arriba que filtran (Devoluciones · Con error · En cola — las `stuck` cuentan como error aunque el backend
+las cuente activas), debajo lo que espera algo (devoluciones con Restaurar/Descartar, tareas falladas o
+trabadas con Reintentar) y después el historial compacto por día. Tocar un movimiento abre una hoja con el
+antes → después, los ids, Revertir y "Ver todo el historial de este SKU" (el `zc-product-history-dialog` de
+Precio y stock); una tarea, su error completo. Reintentar una venta / agregar una devolución son botones
+flotantes con hoja, y Estado va en una hoja que abre el engranaje (mismo `ng-template` que la pestaña). El
+acceso directo "Devoluciones" del menú abre el celu filtrado en devoluciones (`initialFocus`). Como las
+devoluciones están en la pantalla principal, en el celu el crawl de reclamos corre al abrir la página (el
+backend se protege igual). Las etiquetas que comparten las dos vistas están en `sync.utils.ts`. En tablet la
+tabla de la Cola ML esconde Variación e Intentos. Specs: `mockPhone()` de `sync.testing.ts`.
+**Usuarios en el celu**: lista compacta (avatar, rol, último ingreso) + hoja con Editar / Cerrar sesiones /
+Borrar, y "Nuevo" flotante (`phone()` en `usuarios.component`).
 
 ### Actualizar precios: varias listas del proveedor + pestaña "Mapeo con el proveedor"
 
@@ -594,6 +629,20 @@ mismo proveedor, ni Bic sin descuento, ni de ver qué descuento llevaba cada pro
   formulario de siempre. "Aplicar a ML y TN" solo toma lo tildado que ya tiene costo.
 - `@for (…; track …)` con `??` rompe el compilador de Angular (`tmp_N is not defined` en runtime):
   usar `track a + '|' + b`.
+- **En el celular** (2026-11-20, prototipo `docs/prototype/precios-mobile.html`, opción B): la
+  planilla (`planilla/planilla-phone.component.*`, `zc-planilla-phone`) reemplaza la tabla: tres
+  números arriba que filtran (Por aplicar / En cola ML / Fallaron = fallidos de la última aplicación,
+  lleva a Aplicaciones), tarjetas por pack o producto separadas en Suben / Bajan / Por aplicar / En la
+  cola de ML con hoy → nuevo por canal, y "Al día" y "Sin costo cargado" plegados abajo. Un botón fijo
+  **Aplicar los N** abre una hoja de confirmación (destildar alguno, Solo TN / Solo ML vía `channels`
+  de `POST /pricing/apply`). Tocar una tarjeta abre una hoja con los precios TN/ML (en un pack, el
+  mismo para todos los modelos; igual al calculado o vacío = sin ajuste, como en la compu), sus
+  modelos, editar costo e historial. Tildar, asignar descuento/proveedor y quitar en masa siguen
+  siendo de la compu. Aplicaciones: tarjetas + hoja con lo que falló y Reintentar. Las configs del
+  proveedor pasan a una línea "Descuento: …" que abre `zc-supplier-panel` en una hoja. Mapeo y los
+  diálogos quedan como antes. Se elige con `mediaSignal(PHONE_QUERY)`; tablet y escritorio no cambian.
+  En los specs, `precios.component.spec.ts` mockea `matchMedia` (escritorio por defecto) y
+  `fakeViewport` recrea la página.
 - **Estructura de la página** (2026-10-15, el `.scss` único pasó el tope de 16 kB por hoja de
   `angular.json` y el build de producción fallaba): `precios.component` es solo la página contenedora
   (encabezado, pestañas, qué diálogo está abierto) y provee `PreciosStore` (`precios.store.ts`: las
@@ -673,6 +722,26 @@ link (`/alertas?tab=reponer` redirige a `/pedidos`). Diseño: `docs/plans/2026-1
   La misma lista se ve en **Alertas → Disparadas** (pestaña por defecto,
   `pages/alertas/disparadas/`): usa el mismo `GET /api/orders/catalog` sin proveedor y muestra solo
   las unidades `alerted`, con filtro por proveedor, depósito y si ya está en camino.
+  **En el celular** (2026-11-17, prototipo `docs/prototype/alertas-mobile.html`, opción B): la tabla se
+  reemplaza por `zc-disparadas-phone` — tres números arriba que filtran (Agotados / Bajos / En camino),
+  secciones por urgencia (lo que tiene pedido pendiente va en "Ya pedido" aunque esté en 0) y una hoja
+  con depósito, último pedido y los modelos del pack. Tocar un modelo, una regla o el "+" de Sin alerta
+  abre `zc-threshold-sheet` (crear/cambiar/silenciar/quitar). "Vigilar productos" va en una hoja,
+  Notificaciones sale de las pestañas (está en la campanita de arriba) y el aviso de Pedidos no se
+  muestra. Se elige con `mediaSignal(PHONE_QUERY)` (`shared/utils/media-signal.ts`), no con CSS: el
+  escritorio no cambia.
+  **Fotos, Notificaciones y alta en masa** (2026-11-22). Disparadas muestra la foto real de cada
+  producto con `<zc-product-thumb>` (celu, tablet y compu): el catálogo de Pedidos ahora trae
+  `members[].thumbnail` (`buildThumbBySku` en alertsService, de la foto del catálogo, ML primero); la
+  de un pack es la del primer modelo con alerta y el zoom recorre las de todos (`unitThumb`/`unitPhotos`).
+  **Notificaciones** (`notificaciones/`) agrupa por día y cada aviso trae foto, con cuánto avisó y cómo
+  está HOY (sin stock / quedan N / repuesto): pide `GET /alerts/notifications?enrich=1` con su propia
+  clave de caché. `enrich` es opt-in a propósito: lee el snapshot entero (egress) y la campanita sondea
+  cada minuto sin él. **Sin alertas** (`sin-alerta/`): se tildan varios (tabla con tildes en tablet y
+  compu, filas que se tocan en el celu) y "Configurar alerta" les crea la misma regla de una
+  (`zc-threshold-sheet` con `items`). Esa hoja, con `dialog`, es un diálogo centrado fuera del celu
+  (`zc-bottom-sheet` acepta `[dialog]`). Ojo en los specs: el navegador de Karma es más angosto que 760px, así que un
+  spec que espera la tabla tiene que mockear `matchMedia` (ver `alertas-disparadas.component.spec.ts`).
 - **Siempre se pide por pack.** La unidad es el pack del hub; un SKU sin pack se pide por el bulto de
   Precios (`product_costs.bulk_qty`, 1 si no hay). Un pack surtido muestra TODOS sus modelos aunque
   haya avisado uno; los diseños/colores que se quieren van en la columna libre **Detalle**.
@@ -725,6 +794,18 @@ link (`/alertas?tab=reponer` redirige a `/pedidos`). Diseño: `docs/plans/2026-1
     (`product_packs.sku`) solo se usa si el pack no tiene otro proveedor vigente. El precio sigue
     siendo el de Precios (= del vigente): si el vigente es otro, la fila dice "precio de X".
   - Lista: filtro por proveedor (los chips de estado cuentan sobre él) y el proveedor en cada fila.
+- **En el celular** (2026-11-20, prototipo `docs/prototype/pedidos-mobile.html`: lista opción 2 + editor
+  opción A). Se elige con `mediaSignal(PHONE_QUERY)`; el escritorio y la tablet siguen con la tabla.
+  **Lista** (`pedidos-list-phone/`): tres números arriba que filtran (Borradores / En camino / Recibidos),
+  secciones con "En camino" primero (con "hace N días" y "recepción a medias"), los recibidos cortados con
+  "Ver más", chip de proveedor (un `<select>` nativo encima) y **Nuevo pedido** flotante. Repetir/Duplicar
+  pasan adentro del pedido. **Editor** (mismo `PedidoEditorComponent`, rama `@if (phone())` del template,
+  estilos en `pedido-editor.phone.scss`): lista finita de líneas; tocar una abre una hoja (`zc-bottom-sheet`)
+  con +/− de packs, detalle, código y título con sus chips, precio con "volver a $X" y Quitar (solo lectura
+  si no se edita). Catálogo, estimado (config, %, nota) y el menú ⋯ (fábrica, duplicar, repetir y marcar
+  como pedido, borrar) son hojas. Barra fija abajo: total (abre el estimado) + la acción del estado
+  (Marcar como pedido / Registrar recepción / Vista para la fábrica). Recibir: "Llegó [− n +] de N ✓" por
+  línea y la barra cuenta las completas. Specs: mockear `matchMedia` (`create(..., phone)`).
 - `createSupplierOrder` calcula `ordered_at` en JS: reusar un `$n` como valor de columna y en un
   `CASE` hace que Postgres deduzca dos tipos (mismo bug que tuvo `finishPublishJob`).
 
@@ -763,6 +844,15 @@ ni de una tabla: son pocos pedidos por día y lo que importa es el estado de aho
   para drop_off/xd_drop_off: es lo de siempre.
 - **Fotos**: `getItems` multiget → `pictures[].secure_url` de la variación (por `picture_ids`, en su
   orden) o del ítem; thumbnail = misma URL con sufijo `-I`. TN trae `products[].image.src` en la orden.
+  **Fotos que faltaban** (2026-11-23): `getItems` saltea en silencio una tanda de 20 que falla (429,
+  5xx) y esos productos salían sin foto durante toda la caché. Ahora `loadItemPhotos` recuerda las fotos
+  por ítem 6 h (`ITEM_PHOTOS_TTL_MS`, solo lo que usa `mlPicturesFor`) y pide solo lo que no tiene;
+  lo que ML no devolvió se pide una segunda vez, y si igual falta se usa la foto vencida. Si quedó
+  algún producto sin foto, la caché de la lista dura 10 s en vez de 60. En el navegador,
+  `zc-product-thumb` reintenta una vez una foto que no cargó y si no muestra el ícono de "sin foto".
+- **El "504 Gateway Timeout" de la consola era del service worker**, no de Railway: el SW de la PWA
+  intercepta todos los GET y cambia cualquier `fetch` cortado por un 504 falso. Los pedidos a la API
+  van con `ngsw-bypass` (`ngswBypassInterceptor`) y no pasan por el SW, así se ve el error real.
 - **TN**: `listOrders` (`lib/tiendanube.js`) con `status=open&payment_status=paid` y
   `shipping_status=unpacked` + `unfulfilled` (dedupe por id). TN no tiene horario límite: va a "Hoy",
   por antigüedad. TN contesta 404 a una página vacía: es lista vacía, no error.
@@ -802,6 +892,26 @@ ni de una tabla: son pocos pedidos por día y lo que importa es el estado de aho
   aparte de la lista (ver arriba); si falla (429), el paquete sale igual sin nota.
   TN: `owner_note` (la de la vendedora) y `note` (la del comprador, rotulada "Comprador:"), que ya
   vienen en la orden, así que llegan con la lista.
+- **Buscador** (2026-11-23, `despachos.search.ts`): por nro de venta (pack u orden de ML, número o
+  id de TN; se puede pegar "Venta #…"), SKU, comprador (apodo de ML + `buyerName`, nombre y apellido
+  de la orden o el destinatario del envío; en TN quien pagó si no es quien recibe) y título/variante,
+  sin mayúsculas ni acentos, todas las palabras. **Filtra en el navegador**, no en el backend: la
+  lista ya llega entera (no se pagina, ~150 paquetes), así cada tecla no le pega al backend ni a
+  ML/TN; el texto normalizado se arma una vez por lista y hay debounce de 200 ms. Un número corto
+  tiene que arrancar donde arranca un número ("1234" no matchea en el medio de una venta de ML).
+  Buscando se ve TODO (Hoy, Próximos días, despachados desplegados, cancelados), los números y las
+  pestañas cuentan lo encontrado y elegir una pestaña / tocar un número del celu borra la búsqueda.
+- **En el celular** (2026-11-19, prototipo `docs/prototype/despachos-mobile.html`, opción B): en vez de
+  las tarjetas, `zc-despachos-phone` (`pages/despachos/despachos-phone.component.*`) — tres números
+  arriba que filtran (Atrasados = solo esa sección dentro de Hoy / Para hoy / Próximos días, que cambia
+  la pestaña), barra "X de Y preparados", chips de canal y "Ocultar preparados", y una fila por paquete
+  (foto del primer producto con "+N", un producto → su nombre, varios → comprador y cuántos; ícono si
+  hay nota) con el tilde redondo a la derecha, que tilda sin abrir nada. Tocar la fila abre una hoja
+  (`zc-bottom-sheet`) con cuándo despachar, cuándo compró, envío, notas, los productos en grande, "Ver
+  en ML" y "Marcar preparado" (tilda y cierra). Todo el estado sigue en `DespachosComponent` (el hijo
+  solo pinta y emite); el formato compartido está en `despachos.format.ts`. Se elige con
+  `mediaSignal(PHONE_QUERY)`: el escritorio no cambia; en la tablet sigue la vista de escritorio (solo
+  los 4 números van en una fila). Los specs mockean `matchMedia` (Karma es más angosto que 760px).
 - `zc-photo-lightbox` (`shared/components/photo-lightbox/`) es reusable: foto grande, flechas/teclado, Esc.
   Ojo: las flechas se centran con `top: calc(50% - 18px)`, NO con `transform` — el `button:active`
   global (`transform: scale(.98)`) pisaba el `translateY(-50%)`, el botón saltaba al apretarlo y el
@@ -878,6 +988,15 @@ filtro). Confirmar la primera vez que corra el backfill contra la cuenta real.
 días, no el mes calendario — ver el comentario en `computePreviousPeriod`) + provincias + top
 productos + evolución diaria, todo del rango pedido. `GET /api/sales/export` arma el mismo cálculo
 en CSV (separador `;`, coma decimal) para mandarle al contador.
+
+**En el celular** (2026-11-20, prototipo `docs/prototype/ventas-conexiones-mobile.html`, opción B):
+`zc-ventas-phone` (`pages/ventas/ventas-phone.component.*`) reemplaza encabezado, toolbar y tablas —
+los meses en chips (los 6 últimos; "Otro…" abre una hoja con todos y el rango a mano), lo facturado
+en grande contra el mes anterior, y **Provincias / Productos / Por día** de a uno (tocar una provincia
+abre su detalle en una hoja). Abajo, fijo, "Exportar para el contador" (en el iPhone abre Compartir).
+El estado sigue en `VentasComponent`; se elige con `mediaSignal(PHONE_QUERY)`. De paso: el gráfico
+diario mostraba "30/9" para el 1/10 (el backend manda el día como medianoche UTC y `new Date()` lo
+corría a la hora argentina); `formatDay` (`ventas.utils.ts`) usa la fecha tal cual, también en el escritorio.
 
 ### Crear producto: modelo User Products de ML, publicación en background e historial
 
@@ -1222,6 +1341,20 @@ su propio `try` después de cerrar el job: un fallo acá nunca cambia el resulta
 Con la alerta activada, `alertBlockers` (umbral, pack elegido, nombre/unidades del pack nuevo) se
 suma a `publishBlockers`.
 
+**En el celular** (2026-11-19, prototipo `docs/prototype/crear-producto-mobile.html`, opción B; vale
+también para Editar publicación): cada sección es una tarjeta plegable (`zc-phone-section`,
+`components/phone-section/`) que cerrada muestra un resumen de una línea, o lo primero que le falta,
+con ✓ / cantidad de faltantes; se abre una a la vez. Arriba, un índice fijo de chips para saltar a
+cada sección. Abajo, una barra fija (`.mbar`, estilos en `crear-producto-phone.component.scss`) con
+"Faltan N datos" —abre una hoja con la lista; cada faltante lleva a su sección— y Publicar con el
+menú de canal; en Editar dice "N cambios · Revisar y guardar" (lleva a "Cambios a aplicar"). La
+sección de cada faltante sale de `store.publishBlockerItems` (`{ section, text }`; `publishBlockers`
+es la misma lista como texto) y los resúmenes de `phoneSectionStates` (`phone-sections.ts`). La
+tablet (≤ 1023px) usa el formulario de escritorio + la misma barra fija. Se elige con
+`mediaSignal(...)`; fuera del celular la tarjeta es `display: contents` y el escritorio no cambia.
+Las secciones cerradas siguen montadas (solo se esconden). Specs: mockear `matchMedia` (los de
+Crear producto arrancan en escritorio, ver `media()` en `crear-producto.component.spec.ts`).
+
 ### Página "Publicaciones" (`/publicaciones`): productos del hub + historial
 
 Diseño completo (incluye las fases siguientes: editor y aplicar cambios):
@@ -1262,6 +1395,17 @@ de TN — no es 1:1.
   fila tiene variación.
 - Navegar no le pega a ML/TN; "Actualizar" (`?refresh=1`) fuerza el crawl completo, igual que
   Conflictos.
+- **En el celular** (2026-11-20, prototipo `docs/prototype/publicaciones-mobile.html`, opción B): arriba
+  tres números que filtran (Sin par / Stock distinto / SKU repetido; los demás estados en chips) y la
+  lista en secciones — Para revisar, Solo en un canal, Vinculados (plegada salvo que se filtre o busque).
+  Las secciones agrupan la página actual: el backend ya ordena lo que necesita atención primero. Tocar un
+  producto lo abre a **pantalla completa** (sigue siendo `?p=`; el encabezado y las pestañas de la página
+  se esconden) con pestañas Variantes · Publicaciones: cada variante es una tarjeta con un renglón por
+  canal, las que tienen problema primero, Vincular en la punta que falta y "Editar publicación" fijo
+  abajo. El Historial es una lista compacta y cada intento abre una hoja (`zc-bottom-sheet`) con sus
+  publicaciones y Reintentar/Cancelar/Borrar. Mismo componente, elegido con `mediaSignal(PHONE_QUERY)`;
+  los estilos del celu van en `*-phone.component.scss` aparte (tope de 16 kB). La tablet usa la vista
+  de la web.
 
 **Editar publicación** (`/publicaciones/:key/editar`, solo admin; Fase 2 del diseño). Es el mismo
 `CrearProductoComponent` con `data.mode = 'edit'`: `ProductDraftStore.mode` decide adónde se
@@ -1429,7 +1573,7 @@ página web. Es el mismo build de GitHub Pages (`/zc-hub/`), no hay un deploy ap
   (pointer: coarse, incluye el iPad apaisado), `m.hover` (envolver los `:hover`: en iOS quedan pegados),
   `m.sheet` (modal → hoja que sube desde abajo), `m.stack-table` (tabla → una tarjeta por fila; cada `<td>`
   con `data-label`, `cell-main`, `cell-actions`) y `m.scroll-row` (chips/pestañas en una fila que se
-  desliza). Globales en `styles.scss`: campos a 16px en táctil (si no, iOS hace zoom), `.zc-btn` ≥ 40px.
+  desliza). Globales en `styles.scss`: campos a 16px en táctil con `!important` (si no, iOS hace zoom al enfocar y no vuelve; los estilos de componente lo pisaban), `.zc-btn` ≥ 40px. Además `index.html` suma `maximum-scale=1` al viewport solo en iOS (Safari igual deja el zoom con dos dedos; en Android bloquearía el pellizco, por eso no va). No achicar la letra de un campo en táctil.
   - **Navegación en el celu**: barra fina arriba (logo, página actual, campanita) y **barra de pestañas
     abajo** (Preparar, Productos, Pedidos, Alertas + "Más", una hoja con el resto, el usuario, el tema y
     salir). `PHONE_TAB_PATHS` en `layout.component.ts`; estilos en `layout-phone.component.scss` (hoja
@@ -1441,6 +1585,28 @@ página web. Es el mismo build de GitHub Pages (`/zc-hub/`), no hay un deploy ap
   - Conexiones: OAuth de ML/TN desde la app instalada en iOS puede volver a Safari; la página recarga el
     estado al volver a la app (`visibilitychange`/`focus`), la verdad es la del servidor.
   - El aviso de presupuesto del bundle inicial pasó a 560 kB (el service worker suma ~15 kB).
+  - **Conexiones y Vincular SKUs en el celu** (2026-11-20, mismo prototipo que Ventas, opción B en las
+    dos). Conexiones (`pages/dashboard/`, estilos en `dashboard-phone.scss`): lista tipo Ajustes, un
+    canal por fila; vencido/desconectado trae Reconectar/Conectar en la misma fila, conectado abre una
+    hoja con Desconectar (pide confirmar). "Sincronizar precios" es otra fila con su hoja. Vincular SKUs
+    (`/conflictos`, `pages/conflicts/phone/`): tres números que filtran (Sin par / Sin SKU / Duplicados),
+    secciones por problema, "N pares coinciden" al final, y una hoja con Editar SKU / Vincular que abre
+    los mismos formularios del escritorio. En el celu pide siempre la pestaña `resumen` (trae todo sin
+    paginar) y busca en el navegador. Ojo: esta página se pisa con Publicaciones → Productos ("Vincular").
+  - **Productos en el celular** (2026-11-20, prototipo `docs/prototype/productos-mobile.html`, opción A):
+    en vez de `zc-pair-card` (una pantalla por producto), una fila compacta por par (`zc-pair-row`: foto,
+    nombre, variante, SKU, pack, precios chicos y a la derecha el stock — un número si coinciden, los dos
+    en ámbar si no, rojo en 0) y tocarla abre `zc-pair-sheet`: stock de cada canal, +/− grande para dejar
+    los dos en un número (arranca en el de ML) + "Sincronizar stock", los dos precios + "Actualizar
+    precios", y Historial / Alerta / Proveedor. Cada acción **cierra la hoja y llama al mismo método de la
+    página** (`syncStock`, `updatePrices`, …) que usa la tarjeta, así las confirmaciones de precio de ML/TN
+    y el historial no quedan debajo de la hoja. Filtros: chips de stock con conteo + "Filtros" (hoja con
+    Proveedor / Alerta / Pack, `zc-phone-filters`, mismo `ProductFiltersValue`). Sin título ni explicación
+    arriba; Actualizar es un ícono al lado de las pestañas. Los tildes de "asignar proveedor a varios"
+    salen con "Seleccionar" ("Listo" limpia). Se elige con `mediaSignal(PHONE_QUERY)` en
+    `precio-stock.component`; escritorio y tablet no cambian (en tablet la tarjeta ya entra bien), y
+    Packs queda igual. Specs: `describe('en el celular …')` en `precio-stock.component.spec.ts`
+    (mockea `matchMedia`).
 
 ### Envíos Full de ML: publis con stock propio que no sincronizan
 
@@ -1551,6 +1717,39 @@ que se elija otra cosa.
   `SessionService` resuelve `HttpClient` de forma perezosa a propósito: la directiva lo inyecta en
   casi todas las pantallas y así sus specs no necesitan proveer `HttpClient`.
 
+### Cambio de SKU: se propaga a todo el hub
+
+Hasta 2026-11-23, cambiarle el SKU a una variante (Vincular SKUs, Publicaciones → Vincular, Editar
+publicación, la Cola ML, o desde el panel de ML/TN) solo escribía el canal y parchaba la foto: el
+costo, el código del proveedor, la alerta, el pack, el proveedor, el depósito y el historial quedaban
+huérfanos en el SKU viejo.
+
+**Se detecta en un solo lugar: `storeSnapshot`** (`conflictsService.js`), por donde pasan todos los
+cambios (parches, webhooks y el crawl). `detectSkuRenames` (`services/skuRename.js`, puro) compara la
+foto anterior con la nueva: la misma fila (variación de ML / variante de TN) pasa de A a B **y A ya
+no la usa ninguna fila de ningún canal**. Si TN sigue con A porque solo se cambió ML, no se mueve nada
+todavía (A sigue en uso); se mueve cuando cambie la otra punta. No es renombre: una publicación que
+desaparece, un SKU vaciado, A que pasa a dos SKUs distintos (ambiguo) ni un intercambio A ↔ B (los dos
+siguen en uso): se loguea `[SkuRename]` y no se toca. El índice previo (`lastSkuIndex`) se arma al
+CARGAR la foto, porque `patchSnapshot` la muta en el lugar; tras reiniciar el backend sin foto cargada
+no hay contra qué comparar.
+
+`renameSkuEverywhere(from, to, source)` (`db.js`) lo mueve en una transacción, idempotente, ANTES de
+evaluar las alertas. **Gana el nuevo**: en las tablas con clave única (`product_costs`,
+`price_overrides`, `sku_code_map` —incluye las marcas de "sacado"—, `stock_alerts`, `pack_skus`,
+`product_suppliers` y `restock_order_overrides` con `target_type = 'sku'`, `restock_dismissed`), si B
+ya tiene la fila se queda la suya y la de A se borra. El resto pasa entero: `deposito_stock` y el
+historial (`sync_audit`, `price_audit`, `stock_notifications`, `sync_pending_returns`,
+`ml_sales_items`, `price_apply_items`, `supplier_order_lines` — solo el SKU; el código que se mandó a
+la fábrica no cambia). Cada renombre queda en `sku_renames` (`source`: `parche` / `webhook` / `crawl`,
+lo movido y lo descartado). No se tocan `product_packs.sku` (es el código del proveedor del pack),
+`ml_pending_tasks` ni los borradores (`product_drafts`, `publication_edits`).
+
+Ojo: `ml_sales_items` se reescribe con el SKU que trae la orden de ML cada vez que el barrido de
+ventas reprocesa una orden de los últimos 30 días, así que una venta reciente puede volver al SKU
+viejo en el informe de Ventas. No afecta stock ni nada de lo de arriba. La caché de la foto de Precios
+(15 s) no se invalida: el renombre se ve ahí en la próxima lectura.
+
 ### Tests
 `backend/test/mercadolibre.test.js` cubre `updateItemOrVariationPrice` y
 `updateItemOrVariationStock` (con variación, sin variación, ítem sin variaciones, y error de
@@ -1561,7 +1760,7 @@ por variación) y la atribución/encolado del reintento del historial, `backend/
 recuperación de locks vencidos, `backend/test/mlTaskQueue.test.js` el latido y `stock_probe`,
 `backend/test/routesWebhooks.test.js` el flujo completo de cancelación (entrega fallida, envío
 despachado, envío no consultable, caché por pack, cancelación del vendedor, reintento del espejo),
-y `backend/test/routesDeposito.test.js` el CRUD de Depósito Marañón (validación producto/embalaje,
+`backend/test/skuRename.test.js` + los casos de cambio de SKU al final de `conflictsService.test.js` la detección de renombres (y `renameSkuEverywhere` contra Postgres real en `publishJobsRealDb.test.js`), y `backend/test/routesDeposito.test.js` el CRUD de Depósito Marañón (validación producto/embalaje,
 ajuste rápido de cantidad, filas inexistentes, la usuaria que llega al historial y
 `GET /:id/movimientos`; el SQL del historial contra Postgres real en `publishJobsRealDb.test.js`, y
 en el front `deposito.component.spec.ts` + `deposito-history.component.spec.ts`). El historial de los dos canales está cubierto
@@ -1700,6 +1899,7 @@ recientes sí / pago rechazado no / "Entendido" los oculta, un preparado no camb
 filtros, un canal caído no tumba al otro, caché de 60 s y memo de envíos despachados),
 `backend/test/routesDispatch.test.js`, `getShipmentSla` en `mercadolibre.test.js` y `listOrders` en
 `tiendanube.test.js`; en el front `despachos.component.spec.ts` (secciones de Hoy / Próximos días,
-filtro por canal, cancelados, tilde optimista, lightbox, aviso de canal caído).
+filtro por canal, cancelados, tilde optimista, lightbox, aviso de canal caído, y la vista de celular)
+y `despachos-phone.component.spec.ts` (filas, "+N", tilde sin abrir, hoja, Atrasados, Ya despachados).
 
 Correr con `npm test` en `backend/` (necesita Node ≥ 24: con Node 20/22 el mockeo de módulos de `node:test` rompe los imports de `pg` y `node-fetch`).

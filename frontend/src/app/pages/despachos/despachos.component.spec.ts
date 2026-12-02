@@ -2,6 +2,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideTanStackQuery, QueryClient } from '@tanstack/angular-query-experimental';
 import { DispatchList, DispatchNotes, DispatchPackage, DispatchService } from '../../core/services/dispatch.service';
 import { DespachosComponent, countdown, dayLabel } from './despachos.component';
+import { PhotoLightboxService } from '../../shared/components/photo-lightbox/photo-lightbox.service';
 
 const settle = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
@@ -58,7 +59,12 @@ describe('DespachosComponent', () => {
     fixture.detectChanges();
   }
 
+  /** El navegador de Karma es más angosto que 760px: sin esto, todo se vería como en el celular. */
+  let phone = false;
+
   beforeEach(async () => {
+    phone = false;
+    spyOn(window, 'matchMedia').and.callFake(() => ({ matches: phone, addEventListener: () => undefined, removeEventListener: () => undefined }) as unknown as MediaQueryList);
     svc = new DispatchMock();
     await TestBed.configureTestingModule({
       imports: [DespachosComponent],
@@ -70,6 +76,15 @@ describe('DespachosComponent', () => {
     fixture = TestBed.createComponent(DespachosComponent);
     component = fixture.componentInstance;
   });
+
+  function asPhone() {
+    phone = true;
+    fixture.destroy();
+    fixture = TestBed.createComponent(DespachosComponent);
+    component = fixture.componentInstance;
+  }
+
+  afterEach(() => TestBed.inject(PhotoLightboxService).close());
 
   it('Actualizar: barra de progreso, botón "Actualizando…" y aviso hasta que llega la lista', async () => {
     await load([pkg()]);
@@ -184,7 +199,6 @@ describe('DespachosComponent', () => {
     expect(text).toContain('Despachado 17:01');
     const row = fixture.nativeElement.querySelector('.pk.dispatched');
     expect(row.querySelector('.pk-check')).toBeNull();
-    expect(row.querySelector('.pk-done')).toBeNull();
     expect(row.textContent).not.toContain('Venció');
   });
 
@@ -233,15 +247,147 @@ describe('DespachosComponent', () => {
     expect(component.sections().length).toBe(0);
   });
 
-  it('el botón grande de preparado (celular) usa el mismo toggle y cambia su rótulo', async () => {
-    await load([pkg({ saleId: 'a', preparedAt: '2026-10-09T13:00:00Z' }), pkg({ saleId: 'b' })]);
-    const btns = fixture.nativeElement.querySelectorAll('.pk-done') as NodeListOf<HTMLButtonElement>;
-    expect(btns[0].textContent).toContain('deshacer');
-    expect(btns[0].classList).toContain('undo');
-    expect(btns[1].textContent).toContain('Marcar preparado');
-    spyOn(component, 'togglePrepared').and.resolveTo();
-    btns[1].click();
-    expect(component.togglePrepared).toHaveBeenCalledWith(jasmine.objectContaining({ saleId: 'b' }));
+  describe('buscador', () => {
+    const many = () => [
+      pkg({ saleId: '2000099', orderIds: ['4000011', '4000012'], buyer: 'JUANP', buyerName: 'Juan Pérez' }),
+      pkg({ saleId: 'b', items: [{ ...pkg().items[0], sku: 'CUAD-A4', title: 'Cuaderno Éxito A4' }] }),
+      pkg({ saleId: 'u', bucket: 'upcoming', bufferedDay: '2026-10-12', items: [{ ...pkg().items[0], sku: 'CUAD-A5', title: 'Cuaderno Éxito A5' }] }),
+      pkg({ saleId: '777', channel: 'tn', orderNumber: '1234', buyer: 'María', deadline: null, deadlineDay: null }),
+      pkg({
+        saleId: 'z', bucket: 'dispatched', deadline: null, deadlineDay: null, state: { label: 'Despachado', tone: 'ok' },
+        items: [{ ...pkg().items[0], sku: 'CUAD-B', title: 'Cuaderno rayado' }],
+      }),
+    ];
+    const ids = () => component.sections().flatMap((s) => s.packages).map((p) => p.saleId);
+
+    async function type(q: string) {
+      component.searchInput.set(q);
+      fixture.detectChanges();
+      await settle(260);
+      fixture.detectChanges();
+    }
+
+    it('espera a que se deje de tipear y no le pide nada al backend', async () => {
+      await load(many());
+      const calls = svc.getList.calls.count();
+      component.searchInput.set('cuaderno');
+      fixture.detectChanges();
+      expect(component.search()).toBe('');
+      await settle(260);
+      expect(component.search()).toBe('cuaderno');
+      expect(svc.getList.calls.count()).toBe(calls);
+    });
+
+    it('busca por título sin acentos ni mayúsculas, en todas las fechas y con los despachados desplegados', async () => {
+      await load(many());
+      await type('EXITO');
+      expect(component.activeTab()).toBe('all');
+      expect(ids()).toEqual(['b', 'u']);
+      await type('cuaderno');
+      expect(ids()).toEqual(['b', 'u', 'z']);
+      expect(fixture.nativeElement.textContent).toContain('Venta #z');
+      expect(fixture.nativeElement.textContent).toContain('3 paquetes para «cuaderno»');
+    });
+
+    it('por SKU, nro de venta (pack u orden), nro de orden de TN y comprador (apodo o nombre)', async () => {
+      await load(many());
+      await type('cuad-a5');
+      expect(ids()).toEqual(['u']);
+      await type('Venta #2000099');
+      expect(ids()).toEqual(['2000099']);
+      await type('4000012');
+      expect(ids()).toEqual(['2000099']);
+      await type('#1234');
+      expect(ids()).toEqual(['777']);
+      await type('perez juan');
+      expect(ids()).toEqual(['2000099']);
+      await type('maria');
+      expect(ids()).toEqual(['777']);
+      // Un número corto no matchea en el medio de otro (los ML de prueba tienen 2000012345).
+      await type('1234');
+      expect(ids()).toEqual(['777']);
+      await type('sku cuad-b');
+      expect(ids()).toEqual(['z']);
+    });
+
+    it('los números y las pestañas cuentan lo encontrado; elegir una pestaña borra la búsqueda', async () => {
+      await load(many());
+      await type('exito');
+      expect(component.counts().today).toBe(1);
+      expect(component.counts().upcoming).toBe(1);
+      expect(fixture.nativeElement.querySelector('.ds-kpis').textContent).toContain('Próximos días');
+      (fixture.nativeElement.querySelectorAll('.tabs button')[0] as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(component.searchInput()).toBe('');
+      expect(component.activeTab()).toBe('today');
+      expect(component.counts().today).toBe(3);
+    });
+
+    it('sin resultados lo dice (no "no hay nada pendiente") y Limpiar vuelve a la lista', async () => {
+      await load(many());
+      await type('zzz');
+      const text = fixture.nativeElement.textContent;
+      expect(text).toContain('Ningún paquete coincide con «zzz»');
+      expect(text).not.toContain('No hay nada pendiente');
+      (fixture.nativeElement.querySelector('.ds-search-result .link') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(component.searching()).toBe(false);
+      expect(ids()).toEqual(['2000099', 'b', '777', 'z']);
+    });
+
+    it('muestra el nombre del comprador junto al apodo', async () => {
+      await load(many());
+      expect(fixture.nativeElement.textContent).toContain('Juan Pérez (JUANP)');
+    });
+  });
+
+  describe('en el celular', () => {
+    beforeEach(() => asPhone());
+
+    it('el buscador también está en el celu y filtra la lista compacta', async () => {
+      await load([pkg({ saleId: 'a' }), pkg({ saleId: 'b', items: [{ ...pkg().items[0], sku: 'X9', title: 'Repuesto' }] })]);
+      const input = fixture.nativeElement.querySelector('zc-search-bar input') as HTMLInputElement;
+      input.value = 'x9';
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      await settle(260);
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelectorAll('.dp-row').length).toBe(1);
+      expect(fixture.nativeElement.textContent).toContain('1 paquete para «x9»');
+    });
+
+    it('muestra la lista compacta en vez de las tarjetas y el encabezado de escritorio', async () => {
+      await load([pkg({ saleId: 'a' }), pkg({ saleId: 'b', items: [pkg().items[0], { ...pkg().items[0], sku: 'X', title: 'Repuesto' }] })]);
+      const el: HTMLElement = fixture.nativeElement;
+      expect(el.querySelector('zc-despachos-phone')).not.toBeNull();
+      expect(el.querySelector('article.pk')).toBeNull();
+      expect(el.querySelector('.ds-kpis')).toBeNull();
+      expect(el.querySelectorAll('.dp-row').length).toBe(2);
+      expect(el.querySelector('.ds-phone-head .ds-icon-btn')).not.toBeNull();
+    });
+
+    it('el tilde de la fila usa el mismo toggle del hub', async () => {
+      await load([pkg({ saleId: 'a' })]);
+      spyOn(component, 'togglePrepared').and.resolveTo();
+      (fixture.nativeElement.querySelector('.dp-tick') as HTMLButtonElement).click();
+      expect(component.togglePrepared).toHaveBeenCalledWith(jasmine.objectContaining({ saleId: 'a' }));
+    });
+
+    it('Próximos días desde el número de arriba cambia la pestaña', async () => {
+      await load([pkg({ saleId: 'a' }), pkg({ saleId: 'd', bucket: 'upcoming', bufferedDay: '2026-10-12' })]);
+      const tiles = fixture.nativeElement.querySelectorAll('.dp-tile') as NodeListOf<HTMLButtonElement>;
+      tiles[2].click();
+      fixture.detectChanges();
+      expect(component.tab()).toBe('upcoming');
+      expect(fixture.nativeElement.textContent).toContain('12/10');
+    });
+
+    it('"Entendido" en un cancelado lo guarda', async () => {
+      await load([pkg({ saleId: 'x', cancelled: true, bucket: 'cancelled', state: { label: 'Cancelado', tone: 'err' } })]);
+      (fixture.nativeElement.querySelector('.dp-cancel button') as HTMLButtonElement).click();
+      await settle();
+      expect(svc.markCancelSeen).toHaveBeenCalledWith(jasmine.objectContaining({ saleId: 'x' }));
+    });
   });
 
   it('un preparado queda en su lugar y la card se marca como preparada', async () => {
@@ -254,9 +400,9 @@ describe('DespachosComponent', () => {
 
   it('click en la foto abre el lightbox con todas las fotos del producto', async () => {
     await load([pkg()]);
-    (fixture.nativeElement.querySelector('.thumb-btn') as HTMLButtonElement).click();
+    (fixture.nativeElement.querySelector('.thumb-wrap') as HTMLElement).click();
     fixture.detectChanges();
-    const lb = fixture.nativeElement.querySelector('zc-photo-lightbox');
+    const lb = document.querySelector('zc-photo-lightbox') as HTMLElement;
     expect(lb).toBeTruthy();
     expect(lb.querySelectorAll('.lb-mini').length).toBe(2);
     expect(lb.textContent).toContain('Agenda 2027 semanal');
@@ -264,11 +410,11 @@ describe('DespachosComponent', () => {
 
   it('en el lightbox las flechas (botón y teclado) pasan de foto', async () => {
     await load([pkg()]);
-    (fixture.nativeElement.querySelector('.thumb-btn') as HTMLButtonElement).click();
+    (fixture.nativeElement.querySelector('.thumb-wrap') as HTMLElement).click();
     fixture.detectChanges();
-    const img = () => (fixture.nativeElement.querySelector('.lb-stage img') as HTMLImageElement).getAttribute('src');
+    const img = () => (document.querySelector('.lb-stage img') as HTMLImageElement).getAttribute('src');
     expect(img()).toBe('https://x/a-O.jpg');
-    (fixture.nativeElement.querySelector('.lb-nav.next') as HTMLButtonElement).click();
+    (document.querySelector('.lb-nav.next') as HTMLButtonElement).click();
     fixture.detectChanges();
     expect(img()).toBe('https://x/b-O.jpg');
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
@@ -281,15 +427,15 @@ describe('DespachosComponent', () => {
 
   it('el lightbox no repite fotos y muestra en cuál estás', async () => {
     await load([pkg({ items: [{ sku: 'X', title: 'Repuesto', variation: null, qty: 1, thumb: null, pictures: ['https://x/a-O.jpg', 'https://x/a-O.jpg', 'https://x/b-O.jpg'] }] })]);
-    (fixture.nativeElement.querySelector('.thumb-btn') as HTMLButtonElement).click();
+    (fixture.nativeElement.querySelector('.thumb-wrap') as HTMLElement).click();
     fixture.detectChanges();
-    const lb = fixture.nativeElement.querySelector('zc-photo-lightbox');
+    const lb = document.querySelector('zc-photo-lightbox') as HTMLElement;
     expect(lb.querySelectorAll('.lb-mini').length).toBe(2);
-    expect(lb.querySelector('.lb-count').textContent.trim()).toBe('1 / 2');
+    expect(lb.querySelector('.lb-count')!.textContent!.trim()).toBe('1 / 2');
     (lb.querySelector('.lb-nav.next') as HTMLButtonElement).click();
     fixture.detectChanges();
-    expect(lb.querySelector('.lb-stage img').getAttribute('src')).toBe('https://x/b-O.jpg');
-    expect(lb.querySelector('.lb-count').textContent.trim()).toBe('2 / 2');
+    expect(lb.querySelector('.lb-stage img')!.getAttribute('src')).toBe('https://x/b-O.jpg');
+    expect(lb.querySelector('.lb-count')!.textContent!.trim()).toBe('2 / 2');
   });
 
   it('muestra las notas de la venta (de la vendedora y del comprador)', async () => {

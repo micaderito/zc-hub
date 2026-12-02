@@ -7,6 +7,7 @@ import { MappingService, CatalogOption } from '../../core/services/mapping.servi
 import { matchSearchByTokens } from '../../core/services/conflicts.service';
 import { CanWriteDirective } from '../../shared/directives/can-write.directive';
 import { ConfirmDialogComponent } from '../../shared/components/confirm-dialog/confirm-dialog.component';
+import { ProductThumbComponent } from '../../shared/components/product-thumb/product-thumb.component';
 import { DepositoHistoryComponent, depositoMovementsKey } from './deposito-history/deposito-history.component';
 
 /** Estado del formulario de alta/edición de una fila de depósito. */
@@ -35,7 +36,7 @@ function emptyForm(): DepositoForm {
 @Component({
   selector: 'app-deposito',
   standalone: true,
-  imports: [CanWriteDirective, ConfirmDialogComponent, DepositoHistoryComponent, FormsModule],
+  imports: [CanWriteDirective, ConfirmDialogComponent, DepositoHistoryComponent, FormsModule, ProductThumbComponent],
   templateUrl: './deposito.component.html',
   styleUrl: './deposito.component.scss',
 })
@@ -56,7 +57,13 @@ export class DepositoComponent {
     staleTime: 15_000,
   }));
 
-  readonly items = computed<DepositoItem[]>(() => this.itemsQuery.data()?.items ?? []);
+  /**
+   * Un producto en 0 no se muestra (ya no está en el depósito). El backend ya no lo lista; se filtra
+   * también acá por si la respuesta viene de la caché. Restar hasta 0 lo saca de la lista (y cierra
+   * su hoja); volver a darlo de alta reusa la fila con su historial. El embalaje en 0 sí se ve.
+   */
+  readonly items = computed<DepositoItem[]>(() =>
+    (this.itemsQuery.data()?.items ?? []).filter((i) => !(i.itemType === 'producto' && i.quantity <= 0)));
   readonly search = signal('');
 
   readonly filteredItems = computed(() => {
