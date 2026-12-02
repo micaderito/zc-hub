@@ -128,20 +128,31 @@ TN. Cada unidad física queda en un solo lugar, así que no hay sobreventa:
   `inventory_id` o logística `fulfillment` (en `mlPublicationFields`). El crawl ya trae ese dato y hoy
   se descarta. Se guarda lo mínimo por el egress de Supabase.
 
-## Reglas de sincronización (triple guarda: vínculo, sufijo y flag de ML)
+## Reglas de sincronización (el sufijo decide)
+
+> **Cambio 2026-12-02.** Antes alcanzaba con la marca de ML. Pero ML le pone `inventory_id` a una
+> publi apenas se la elige para una colecta, antes de que la mercadería salga, y eso desvinculaba de
+> TN variantes con el SKU de siempre que la usuaria todavía no había pasado a Full. Ahora una publi es
+> Full para el hub **solo con el sufijo `-FULL`**; la marca de ML solo separa `preparando` de `en_full`.
+>
+> | SKU `-FULL` | Marca de ML | Para el hub |
+> |---|---|---|
+> | sí | sí | `en_full`: stock de ML, no sincroniza |
+> | sí | no | `preparando`: su reserva, no sincroniza |
+> | no | sí | publi normal, vinculada y sincronizada con TN |
+> | no | no | publi normal |
 
 - **Índice SKU → ítem** (`store.js`): las filas Full no entran. Hoy, con un SKU repetido, gana un ítem
   cualquiera.
-- **Venta, cancelación y devolución de ML** (`syncService.js`): si el ítem es Full (por cualquiera de
-  las tres guardas) o el envío es fulfillment, no se toca TN.
+- **Venta, cancelación y devolución de ML** (`syncService.js`): si el ítem es Full (sufijo `-FULL`) o
+  el envío de esa venta es fulfillment, no se toca TN.
 - **Cola ML** (`mlTaskQueue.js`):
   - `stock_ml` sobre una publi **en Full** falla con un mensaje claro, sin reintentos.
   - En `preparando` sí se puede escribir: es su reserva.
 - **Agregados por SKU** (alertas, Pedidos, packs, Conflictos): durante la preparación suman la reserva
   y después excluyen Full. Ventas suma por SKU base, con una columna "de Full".
 - **Publicaciones** (`hubProductsService.js`): la publi `-FULL` va **en el mismo producto** que la
-  publi normal de su SKU base. No hace falta un campo aparte: el sufijo es el vínculo (o la marca de ML
-  si comparten SKU). La fila Full no cuenta para "sin par" ni para "stock distinto", no ofrece Vincular
+  publi normal de su SKU base. No hace falta un campo aparte: el sufijo es el vínculo. La fila Full no cuenta para "sin par" ni para "stock distinto", no ofrece Vincular
   y no se edita desde "Editar publicación" (se edita la normal). El producto trae `hasFull` y
   `fullStock`. Una publi Full sin normal queda sola con estado `full`. *(Hecho en la fase 1.)*
 

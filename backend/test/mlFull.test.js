@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isFullSku, fullBaseSku, fullSkuOf, mlItemIsFulfillment, isFullRow, mlOrderIsFulfillment } from '../src/lib/mlFull.js';
+import { isFullSku, fullBaseSku, fullSkuOf, mlItemIsFulfillment, mlItemIsInFull, isFullRow, mlOrderIsFulfillment } from '../src/lib/mlFull.js';
 import { buildHubProducts, linkCandidates } from '../src/services/hubProductsService.js';
 import { buildStockBySku, effectiveStock } from '../src/services/alertsService.js';
 
@@ -35,7 +35,7 @@ test('mlItemIsFulfillment: inventory_id de la variación o del ítem, o logísti
 });
 
 test('isFullRow y mlOrderIsFulfillment', () => {
-  assert.equal(isFullRow({ sku: 'A', full: true }), true);
+  assert.equal(isFullRow({ sku: 'A', full: true }), false, 'la marca de ML sola no la hace Full');
   assert.equal(isFullRow({ sku: 'A-FULL' }), true);
   assert.equal(isFullRow({ sku: 'A' }), false);
   assert.equal(mlOrderIsFulfillment({ shipping: { logistic_type: 'fulfillment' } }), true);
@@ -64,15 +64,33 @@ test('Publicaciones: la publi -FULL va en el mismo producto que la normal, sin p
   assert.deepEqual(linkCandidates({ mlRows, tnRows }, 'ml').map((c) => c.itemId), []);
 });
 
-test('Publicaciones: con la marca de ML y el mismo SKU, van juntas y no es SKU repetido', () => {
+test('mlItemIsInFull: hace falta la logística de ML y el SKU -FULL', () => {
+  assert.equal(mlItemIsInFull({ inventory_id: 'X', seller_sku: '39000' }), false, 'elegida para la colecta, sin pasar a Full');
+  assert.equal(mlItemIsInFull({ inventory_id: 'X', seller_sku: '39000-FULL' }), true);
+  assert.equal(mlItemIsInFull({ seller_sku: '39000-FULL' }), false, 'en preparación: todavía no está en el depósito');
+  const item = { variations: [] };
+  assert.equal(mlItemIsInFull(item, { id: 1, inventory_id: 'X', attributes: [{ id: 'SELLER_SKU', value_name: 'A-FULL' }] }), true);
+  assert.equal(mlItemIsInFull(item, { id: 1, inventory_id: 'X', seller_sku: 'A' }), false);
+  assert.equal(mlItemIsInFull(item, { id: 1, inventory_id: 'X' }, 'A-FULL'), true, 'el SKU que se pasa manda');
+});
+
+test('Publicaciones: variantes que ML marca Full con el SKU de siempre siguen vinculadas con TN', () => {
   const mlRows = [
-    { itemId: 'MLA1', variationId: null, sku: '39000', stock: 9, title: 'Mármol', format: 'simple', full: true },
-    { itemId: 'MLA2', variationId: null, sku: '39000', stock: 2, title: 'Mármol', format: 'simple' },
+    { itemId: 'MLA1', variationId: '1', sku: '39000-ROSAS', stock: 3, title: 'Cuaderno', format: 'classic', full: true },
+    { itemId: 'MLA1', variationId: '2', sku: '39000-NOTAS', stock: 3, title: 'Cuaderno', format: 'classic' },
   ];
-  const tnRows = [{ productId: 7, variantId: 70, sku: '39000', stock: 2, productName: 'Mármol' }];
+  const tnRows = [
+    { productId: 7, variantId: 70, sku: '39000-ROSAS', stock: 3, productName: 'Cuaderno' },
+    { productId: 7, variantId: 71, sku: '39000-NOTAS', stock: 3, productName: 'Cuaderno' },
+  ];
   const groups = buildHubProducts({ mlRows, tnRows });
   assert.equal(groups.length, 1);
-  assert.equal(groups[0].status, 'linked');
+  const g = groups[0];
+  assert.equal(g.status, 'linked');
+  assert.equal(g.hasFull, false);
+  assert.equal(g.mlStock, 6);
+  assert.equal(g.ml[0].full, undefined);
+  assert.equal(g.rows.find((r) => r.sku === '39000-ROSAS').tn.variantId, 70);
 });
 
 test('Publicaciones: una publi Full sin publi normal queda sola con estado "full"', () => {
