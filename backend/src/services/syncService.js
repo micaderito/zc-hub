@@ -4,7 +4,8 @@
  */
 
 import { tokens, getMlToken, addResolution } from '../store.js';
-import { getSkuByMlItem, getSkuByTnVariant, getMlItemBySku, getTnVariantBySku } from '../store.js';
+import { getSkuByMlItem, getSkuByTnVariant, getMlItemBySku, getTnVariantBySku, isFullMlItem } from '../store.js';
+import { mlItemIsFulfillment, mlOrderIsFulfillment } from '../lib/mlFull.js';
 import * as ml from '../lib/mercadolibre.js';
 import * as tn from '../lib/tiendanube.js';
 import { getSyncEnabled, insertAuditLog, insertPriceAudit, attributeStockChangeToSale, getPendingReturnById, setReturnApproved, enqueueMlTask, waitForMlTask, tryClaimOrderProcessing, hasOrderProcessingClaimed } from '../db.js';
@@ -28,6 +29,18 @@ async function ensureSkuResolved(sku, side) {
   } catch (e) {
     console.error('[Sync] No se pudo refrescar el mapeo SKU→canal:', e.message);
   }
+}
+
+/**
+ * true si la línea de una orden de ML es de una publi Full (por la foto del catálogo, el SKU
+ * resuelto o el `seller_sku` que trae la orden). No le pega a ML.
+ */
+export function isFullMlOrderLine(oi) {
+  const itemId = oi?.item?.id;
+  if (!itemId) return false;
+  const variationId = oi?.item?.variation_id ?? oi?.variation_id ?? null;
+  const sku = getSkuByMlItem(itemId, variationId) ?? (oi?.item?.seller_sku ? String(oi.item.seller_sku).trim() : null);
+  return isFullMlItem(itemId, variationId, sku);
 }
 
 /** ID real de la orden ML (order.id); si no vino el payload completo, usa el fallback recibido. */
@@ -345,19 +358,39 @@ export async function onMercadoLibreOrderPaid(orderItems, orderId = '', orderPay
     if (!itemId) continue;
     let sku = getSkuByMlItem(itemId, variationId);
     if (!sku && oi?.item?.seller_sku) sku = String(oi.item.seller_sku).trim() || null;
+    let fetchedFull = false;
     if (!sku) {
       const accessToken = await getMlToken();
       if (accessToken) {
         const item = await ml.getItem(accessToken, itemId);
         sku = item ? ml.extractSkuFromItem(item) : null;
+        let v = null;
         if (item?.variations?.length && variationId) {
-          const v = item.variations.find(vr => String(vr.id) === String(variationId));
+          v = item.variations.find(vr => String(vr.id) === String(variationId)) ?? null;
           if (v?.seller_sku) sku = v.seller_sku;
         }
+        fetchedFull = mlItemIsFulfillment(item, v);
       }
     }
     if (!sku) {
       console.warn('[Sync] ML orden %s: ítem %s sin SKU (mapeo, order_item.seller_sku y GET item).', orderId, itemId);
+      continue;
+    }
+    // Venta de una publi Full (o de la que se está preparando para Full): tiene su propio stock,
+    // no se espeja en TN. Se registra el movimiento de ML igual, para que el historial lo muestre.
+    if (fetchedFull || mlOrderIsFulfillment(orderPayload) || isFullMlItem(itemId, variationId, sku)) {
+      console.log('[Sync] ML orden %s: ítem %s SKU=%s es de una publi Full, no se toca TN.', orderId, itemId, sku);
+      results.push({ itemId, variationId, sku, quantity, ok: true, full: true });
+      await recordMlSideMovement({
+        itemId,
+        sku,
+        delta: -quantity,
+        orderId: realOrderId,
+        packId,
+        saleItemId: variationId ? `${itemId}:${variationId}` : String(itemId),
+        productLabel: 'Venta ML Full',
+        productDisplay: mlOrderItemDisplay(oi),
+      });
       continue;
     }
     const out = await deductStockTiendaNube(sku, quantity);
@@ -496,6 +529,11 @@ export async function planMlCancellationMirror(orderItems, accessToken = null) {
       || ml.extractSkuFromItem(item);
     if (!sku) {
       console.warn('[Sync] Espejo: ítem %s de la orden cancelada no tiene SKU, se saltea.', itemId);
+      continue;
+    }
+    // Publi Full: ML repone en su publicación (o en su depósito); TN nunca se descontó por ella.
+    if (mlItemIsFulfillment(item, variation) || isFullMlItem(itemId, variationId, sku)) {
+      console.log('[Sync] Espejo: ítem %s (SKU %s) es de una publi Full, no se toca TN.', itemId, sku);
       continue;
     }
 

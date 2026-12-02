@@ -83,6 +83,7 @@ before(async () => {
     exports: {
       getResolvedSkus: () => storeState.resolvedSkus,
       getSkuByMlItem: () => storeState.skuByMlItem,
+      isFullMlItem: (_itemId, _variationId, sku) => typeof sku === 'string' && /-FULL$/i.test(sku.trim()),
       getMlToken: async () => storeState.mlToken,
       tokens: storeState.tokens,
     },

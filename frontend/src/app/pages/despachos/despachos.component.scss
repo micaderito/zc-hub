@@ -234,6 +234,7 @@
   display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; font-size: 11.5px; color: var(--text-2);
   .var { color: var(--text); font-weight: 500; }
   .sku { color: var(--text-3); }
+  .full-chip { display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); font-weight: 500; i { font-size: 12px; } }
 }
 .it-qty {
   font-size: 16px; font-weight: 500; color: var(--text-2); min-width: 36px; text-align: right;

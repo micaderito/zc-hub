@@ -25,6 +25,7 @@ import { rememberStockWrite, forgetStockWrite, mlStockEchoKey, rememberPriceWrit
 import { getMlToken, tokens } from '../store.js';
 import * as ml from './mercadolibre.js';
 import * as tn from './tiendanube.js';
+import { mlItemIsFulfillment } from './mlFull.js';
 
 import { startQueuePolling, stopQueuePolling, QUEUE_POLL_MS, QUEUE_IDLE_MAX_MS } from './queuePolling.js';
 
@@ -53,9 +54,14 @@ export async function processTask(task) {
 
       const vid = variationId || undefined;
       let stockBefore;
+      const variation = vid && item.variations?.length
+        ? item.variations.find(vr => String(vr.id) === String(vid)) ?? null
+        : null;
+      if (mlItemIsFulfillment(item, variation)) {
+        throw new Error('La publicación está en Full: su stock lo maneja Mercado Libre');
+      }
       if (vid && item.variations?.length) {
-        const v = item.variations.find(vr => String(vr.id) === String(vid));
-        stockBefore = v?.available_quantity ?? 0;
+        stockBefore = variation?.available_quantity ?? 0;
       } else {
         stockBefore = item.available_quantity ?? 0;
       }
@@ -95,6 +101,9 @@ export async function processTask(task) {
         console.error('[MLQueue] readMlSnapshotRow:', e.message);
         return null;
       });
+      if (before?.full) {
+        throw new Error('La publicación está en Full: su stock lo maneja Mercado Libre');
+      }
 
       // El eco también se anota ANTES del PUT, por la misma carrera: si se anotara recién en
       // patchMlStock (después del PUT), el webhook podría llegar en el medio sin eco disponible y

@@ -6,7 +6,7 @@ import { test, before, after, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 
-const state = { edits: {}, catalog: null, refreshed: 0, persisted: [], persistResult: { ml: true, tn: true }, tnPatches: [] };
+const state = { tasks: [], tnStock: [], quoted: [], jobs: [], edits: {}, catalog: null, refreshed: 0, persisted: [], persistResult: { ml: true, tn: true }, tnPatches: [] };
 
 let server, baseUrl;
 
@@ -23,8 +23,21 @@ before(async () => {
       persistSkuToChannels: async (entry) => { state.persisted.push(entry); return state.persistResult; },
     },
   });
+  mock.module('../src/services/pricingService.js', {
+    exports: {
+      quoteFull: async (items) => { state.quoted.push(items); return { full: { defaultSize: 'medium' }, quotes: items.map((it) => ({ sku: it.sku, suggested: 999 })) }; },
+    },
+  });
+  mock.module('../src/services/tnManualWrites.js', {
+    exports: { setTnStockManual: async (...a) => { state.tnStock.push(a); return true; } },
+  });
   mock.module('../src/db.js', {
-    exports: { listActivePublicationEdits: async () => state.edits },
+    exports: {
+      listActivePublicationEdits: async () => state.edits,
+      getRecentSalesBySku: async () => ({ ml: [], tn: new Map() }),
+      createPublishJob: async (job) => { state.jobs.push(job); return job.id; },
+      enqueueMlTask: async (t) => { state.tasks.push(t); return state.tasks.length; },
+    },
   });
   const { hubProductsRoutes } = await import('../src/routes/hubProducts.js');
   const app = express();
@@ -54,6 +67,10 @@ beforeEach(() => {
   state.persistResult = { ml: true, tn: true };
   state.tnPatches = [];
   state.edits = {};
+  state.jobs = [];
+  state.quoted = [];
+  state.tasks = [];
+  state.tnStock = [];
 });
 
 const post = (path, body) => fetch(baseUrl + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -116,4 +133,71 @@ test('la lista y el detalle marcan el producto que tiene una edición sin guarda
   assert.equal(r.rows[0].edit.id, 'e1');
   const g = await (await fetch(baseUrl + '/' + encodeURIComponent('ml:MLA1'))).json();
   assert.equal(g.edit.id, 'e1');
+});
+
+test('GET /:key/full-plan devuelve la publicación con la reserva sugerida', async () => {
+  const r = await (await fetch(baseUrl + '/' + encodeURIComponent('ml:MLA1') + '/full-plan')).json();
+  assert.equal(r.defaultId, 'MLA1');
+  const v = r.publications[0].variants.find((x) => x.sku === 'LED-RAY');
+  assert.equal(v.suggestedReserve, 2, 'sin ventas: la mitad de 4');
+  assert.equal(v.fullSku, 'LED-RAY-FULL');
+  assert.equal(r.publications[0].variants.find((x) => !x.sku).blocked, 'Sin SKU');
+  assert.equal((await fetch(baseUrl + '/nada/full-plan')).status, 404);
+});
+
+test('POST /:key/full encola el job; 400 si se elige una variante sin SKU', async () => {
+  const key = encodeURIComponent('ml:MLA1');
+  const ok = await post(`/${key}/full`, { publicationId: 'MLA1', variants: [{ itemId: 'MLA1', variationId: '1', full: true, reserve: 3 }] });
+  assert.equal(ok.status, 202);
+  assert.ok((await ok.json()).jobId);
+  assert.equal(state.jobs.length, 1);
+  assert.equal(state.jobs[0].kind, 'full');
+  const payload = JSON.parse(state.jobs[0].payloadJson);
+  assert.equal(payload.variants.find((v) => v.sku === 'LED-RAY').reserve, 3);
+
+  const bad = await post(`/${key}/full`, { publicationId: 'MLA1', variants: [{ itemId: 'MLA1', variationId: '2', full: true }] });
+  assert.equal(bad.status, 400);
+  assert.match((await bad.json()).error, /sin sku/i);
+});
+
+test('POST /:key/full-quote cotiza las variantes elegidas con su precio de hoy y las ventas por día', async () => {
+  const key = encodeURIComponent('ml:MLA1');
+  const r = await post(`/${key}/full-quote`, { variants: [{ itemId: 'MLA1', variationId: '1', units: 6, size: 'small' }, { itemId: 'MLA1', variationId: '2', units: 3 }] });
+  assert.equal(r.status, 200);
+  const body = await r.json();
+  assert.equal(body.quotes.length, 1, 'la variante sin SKU no se cotiza');
+  assert.equal(body.quotes[0].suggested, 999);
+  assert.equal(body.quotes[0].itemId, 'MLA1');
+  const [items] = state.quoted;
+  assert.deepEqual([items[0].sku, items[0].units, items[0].size, items[0].dailySales], ['LED-RAY', 6, 'small', 0]);
+  assert.equal((await post('/nada/full-quote', { variants: [] })).status, 404);
+});
+
+test('reservas Full: el detalle las trae y move / sent escriben los dos lados', async () => {
+  state.catalog = {
+    mlConnected: true, tnConnected: true, at: 1,
+    mlRows: [
+      { itemId: 'MLA1', variationId: null, title: 'Mármol', sku: '39000-FULL', stock: 3, format: 'simple' },
+      { itemId: 'MLA2', variationId: null, title: 'Mármol', sku: '39000', stock: 2, format: 'simple' },
+    ],
+    tnRows: [{ productId: 7, variantId: 70, productName: 'Mármol', sku: '39000', stock: 2 }],
+  };
+  const key = encodeURIComponent('ml:MLA1');
+  const detail = await (await fetch(`${baseUrl}/${key}`)).json();
+  assert.equal(detail.fullReserves.length, 1);
+  assert.equal(detail.fullReserves[0].full.stock, 3);
+
+  const moved = await post(`/${key}/full/move`, { sku: '39000', qty: 1 });
+  assert.equal(moved.status, 200);
+  assert.deepEqual(state.tasks.map((t) => [t.itemId, t.targetQty]), [['MLA1', 4], ['MLA2', 1]]);
+  assert.deepEqual(state.tnStock.map((a) => [a[1], a[2]]), [[70, 1]]);
+
+  const bad = await post(`/${key}/full/move`, { sku: '39000', qty: 5 });
+  assert.equal(bad.status, 400);
+
+  state.tasks = [];
+  const sent = await post(`/${key}/full/sent`, { variants: [{ sku: '39000', units: 3 }] });
+  assert.equal(sent.status, 200);
+  assert.deepEqual((await sent.json()).summary, [{ sku: '39000', reserve: 3, units: 3, delta: 0 }]);
+  assert.deepEqual(state.tasks.map((t) => [t.itemId, t.targetQty]), [['MLA1', 0], ['MLA2', 2]]);
 });

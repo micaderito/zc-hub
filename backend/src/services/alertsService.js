@@ -21,10 +21,16 @@ import {
   getDepositoStockBySku,
 } from '../db.js';
 import { buildSkuPackIndex } from '../lib/packIndex.js';
+import { isFullRow, fullBaseSku } from '../lib/mlFull.js';
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** Map<sku, {ml, tn}> con el stock mínimo por canal, recorriendo las filas crudas del snapshot. */
+/**
+ * Map<sku, {ml, tn, reserve?}> con el stock mínimo por canal, recorriendo las filas crudas del snapshot.
+ * `reserve`: unidades reservadas en la publi Full mientras se prepara el envío (SKU `-FULL` que ML
+ * todavía no tiene en Full). Son stock propio en casa, aparte del compartido entre la copia y TN, así
+ * que suman al stock efectivo. Una publi que ML ya tiene en Full no suma: ese stock está en su depósito.
+ */
 export function buildStockBySku(snapshotData) {
   const map = new Map();
   const upd = (sku, channel, stock) => {
@@ -35,7 +41,15 @@ export function buildStockBySku(snapshotData) {
     entry[channel] = entry[channel] == null ? val : Math.min(entry[channel], val);
     map.set(sku, entry);
   };
-  for (const r of snapshotData?.mlRows || []) upd(r.sku, 'ml', r.stock);
+  // Las publis Full tienen su propio stock: no son stock propio del SKU (ver lib/mlFull.js).
+  for (const r of snapshotData?.mlRows || []) {
+    if (!isFullRow(r)) { upd(r.sku, 'ml', r.stock); continue; }
+    if (r.full === true || !r.sku) continue;
+    const base = fullBaseSku(r.sku);
+    const entry = map.get(base) || { ml: null, tn: null };
+    entry.reserve = (entry.reserve || 0) + (Number(r.stock) || 0);
+    map.set(base, entry);
+  }
   for (const r of snapshotData?.tnRows || []) upd(r.sku, 'tn', r.stock);
   return map;
 }
@@ -51,14 +65,18 @@ export function buildThumbBySku(snapshotData) {
   return map;
 }
 
-/** min(ML, TN); si falta uno de los dos, vale el otro; `null` si el SKU no está en ninguno. */
+/**
+ * min(ML, TN) + la reserva de la publi Full en preparación; si falta uno de los dos canales, vale el
+ * otro; `null` si el SKU no está en ninguno.
+ */
 export function effectiveStock(entry) {
   if (!entry) return null;
   const { ml, tn } = entry;
-  if (ml == null && tn == null) return null;
-  if (ml == null) return tn;
-  if (tn == null) return ml;
-  return Math.min(ml, tn);
+  const reserve = Number(entry.reserve) || 0;
+  if (ml == null && tn == null) return entry.reserve != null ? reserve : null;
+  if (ml == null) return tn + reserve;
+  if (tn == null) return ml + reserve;
+  return Math.min(ml, tn) + reserve;
 }
 
 /** Unidades que faltan para llegar al umbral de un SKU (nunca menos de 1). */
@@ -163,7 +181,7 @@ export async function getUnwatchedProducts() {
 
   const mlBySku = new Map();
   for (const r of snap?.data?.mlRows || []) {
-    if (r.sku && !mlBySku.has(r.sku)) mlBySku.set(r.sku, r);
+    if (r.sku && !isFullRow(r) && !mlBySku.has(r.sku)) mlBySku.set(r.sku, r);
   }
   const tnSkus = new Set((snap?.data?.tnRows || []).map((r) => r.sku).filter(Boolean));
 

@@ -32,6 +32,7 @@ import { applyPublishSupplier } from './publishSupplier.js';
 import { runChannelOps, orderOps, refreshTouched } from './publicationUpdate.js';
 import { getMlToken, tokens } from '../store.js';
 
+
 import { startQueuePolling, stopQueuePolling, QUEUE_POLL_MS, QUEUE_IDLE_MAX_MS } from '../lib/queuePolling.js';
 
 /**
@@ -178,6 +179,47 @@ async function processEditJob(job, payload) {
   if (allOk && payload.editId) await setPublicationEditStatus(payload.editId, 'done');
 }
 
+/**
+ * Job "Pasar a Full" (services/mlFullSetup.js): copia la publicación, renombra la original a
+ * `-FULL` y reparte el stock. Una unidad por paso (canal 'ml'); reintentar saltea las 'ok'.
+ */
+async function processFullJob(job, payload) {
+  // Imports perezosos: solo este tipo de job los usa (y así los tests del worker no tienen que mockearlos).
+  const { runFullSetup, fullSetupUnits } = await import('./mlFullSetup.js');
+  const { isUserProductSeller } = await import('../lib/mlUserProducts.js');
+  const { setTnStockManual } = await import('./tnManualWrites.js');
+  const { enqueueMlTask } = await import('../db.js');
+  const { patchMlSku, refreshMlItemInSnapshot } = await import('./conflictsService.js');
+  const mlApi = await import('../lib/mercadolibre.js');
+  const keys = fullSetupUnits(payload);
+  const existingUnits = await getPublishUnits(job.id);
+  const done = new Set(existingUnits.filter((u) => u.status === 'ok').map((u) => u.unitKey));
+  await seedPublishUnits(job.id, 'ml', keys);
+  const seq = new Map(keys.map((k, i) => [k, i]));
+  const token = await getMlToken();
+  if (!token) {
+    await finishWithRetry(job.id, 'error', 'Mercado Libre no está conectado.');
+    return;
+  }
+  const { ok, total } = await runFullSetup(payload, {
+    token,
+    done,
+    isCancelled: () => isPublishJobCancelled(job.id),
+    report: (unitKey, res) => upsertPublishUnit({ jobId: job.id, channel: 'ml', unitKey, seq: seq.get(unitKey) ?? 0, status: res.status, externalId: res.externalId ?? null, detail: res.detail ?? null }),
+  }, {
+    ml: mlApi,
+    sellerId: tokens.mercadolibre?.user_id,
+    isUserProductSeller,
+    setTnStockManual,
+    enqueueMlTask,
+    patchMlSku,
+    refreshMlItem: (id) => refreshMlItemInSnapshot(token, id),
+  });
+  const allOk = ok === total;
+  await finishWithRetry(job.id, allOk ? 'done' : 'error', allOk ? null : `${total - ok} de ${total} pasos no se pudieron hacer`);
+  console.log(`[PublishQueue] Pasar a Full ${job.id} → ${allOk ? 'done' : 'error'} (${ok}/${total} ok).`);
+}
+
 /** Procesa un job completo: ambos canales en paralelo (igual que publishProduct), con latido. */
 export async function processJob(job) {
   const startedAt = Date.now();
@@ -197,6 +239,10 @@ export async function processJob(job) {
     const payload = JSON.parse(job.payloadJson);
     if (payload.kind === 'update') {
       await processEditJob(job, payload);
+      return;
+    }
+    if (payload.kind === 'full') {
+      await processFullJob(job, payload);
       return;
     }
     const channels = String(job.channels).split(',').map((s) => s.trim());

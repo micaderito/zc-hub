@@ -12,6 +12,8 @@
  * nada (A sigue en uso, no es huérfano): se mueve cuando cambie la otra punta.
  */
 
+import { isFullSku, fullBaseSku } from '../lib/mlFull.js';
+
 const norm = (s) => {
   const t = typeof s === 'string' ? s.trim() : '';
   return t || null;
@@ -38,7 +40,8 @@ export function skuIndex(data) {
  * Renombres a aplicar entre la foto anterior (`prevIndex`, de `skuIndex`) y la nueva.
  *
  * @returns {{ renames: { from: string, to: string }[], skipped: { from: string, reason: string, to?: string[] }[] }}
- *   `skipped` es solo para loguear: A sigue en uso (`in_use`) o se partió en varios SKUs (`ambiguous`).
+ *   `skipped` es solo para loguear: A sigue en uso (`in_use`), se partió en varios SKUs (`ambiguous`)
+ *   o pasó a ser su publi Full (`to_full`, `A` → `A-FULL`).
  */
 export function detectSkuRenames(prevIndex, nextData) {
   const renames = [];
@@ -58,6 +61,14 @@ export function detectSkuRenames(prevIndex, nextData) {
   }
 
   for (const [from, tos] of candidates) {
+    // Pasar una publi a Full (`A` → `A-FULL`): la publi Full tiene su propio stock y su propio
+    // precio; el costo, la alerta, el pack, el depósito y el historial siguen siendo del producto
+    // (`A`, la copia normal). No se mueve nada aunque en ese momento A no lo use otra fila (la copia
+    // puede no estar todavía en la foto). Ver docs/plans/2026-12-01-ml-full-design.md.
+    if ([...tos].some((to) => isFullSku(to) && fullBaseSku(to) === from)) {
+      skipped.push({ from, reason: 'to_full', to: [...tos] });
+      continue;
+    }
     if (inUse.has(from)) {
       skipped.push({ from, reason: 'in_use', to: [...tos] });
       continue;

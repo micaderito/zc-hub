@@ -32,7 +32,8 @@ import { parseSupplierList, parseSupplierCsv } from '../lib/supplierListParser.j
 import { buildMappingSuggestions } from '../lib/skuMatcher.js';
 import { buildSkuPackIndex } from '../lib/packIndex.js';
 import { fetchFeeConfig } from '../lib/mlFees.js';
-import { computePrices, mlNetReceived, DEFAULT_SETTINGS } from '../lib/pricing.js';
+import { computePrices, mlNetReceived, DEFAULT_SETTINGS, buildFullSettings, computeFullExtra, estimateFullDays, compareFullPrice, computeFullMlPrice } from '../lib/pricing.js';
+import { isFullRow, fullBaseSku, fullSkuOf } from '../lib/mlFull.js';
 import * as tn from '../lib/tiendanube.js';
 import { tokens } from '../store.js';
 
@@ -149,6 +150,39 @@ export function buildSkuPrices(mlRows = [], tnRows = [], resolveMl = () => null,
 }
 
 /**
+ * SKU del producto → su publi Full de ML (`39000-FULL`, o una con la logística Full de ML):
+ * `{ itemId, variationId, price }`. Precios le aplica su propio precio (más caro: paga el depósito y
+ * la colecta). Puro y testeable.
+ */
+export function buildFullBySku(mlRows = []) {
+  const out = new Map();
+  for (const r of mlRows) {
+    if (!r?.sku || !isFullRow(r)) continue;
+    const base = fullBaseSku(r.sku);
+    if (!out.has(base)) out.set(base, { itemId: r.itemId, variationId: r.variationId ?? null, price: Number(r.price) > 0 ? Number(r.price) : null });
+  }
+  return out;
+}
+
+/**
+ * Precio sugerido para la publi Full de un SKU desde Precios: el mismo valor final que la normal más
+ * el costo de Full por unidad, con el tamaño y los días por default de Ajustes (acá no se sabe cuántas
+ * unidades se mandan; el asistente "Pasar a Full" lo calcula fino con las ventas). Puro.
+ */
+export function fullPreview(valorFinal, full, settings, fullSettings) {
+  if (!full) return null;
+  const extra = computeFullExtra({ days: fullSettings.defaultDays }, fullSettings);
+  const suggested = computeFullMlPrice(valorFinal, extra.total, settings);
+  return {
+    itemId: full.itemId,
+    current: full.price,
+    suggested,
+    extra: extra.total,
+    pending: isPending(full.price, suggested),
+  };
+}
+
+/**
  * sku → nombre legible de la publicación: el de TN (producto · variante) si está, si no el de ML
  * (título · variación). Puro y testeable.
  */
@@ -195,10 +229,11 @@ export async function loadCatalogContext() {
       at: Date.now(),
       names: buildSkuNames(mlRows, tnRows),
       prices: buildSkuPrices(mlRows, tnRows, getMlItemBySku, getTnVariantBySku),
+      full: buildFullBySku(mlRows),
     };
   } catch (e) {
     console.error('[Pricing] no se pudo leer el catálogo:', e.message);
-    if (!catalogCache) return { at: 0, names: new Map(), prices: new Map() };
+    if (!catalogCache) return { at: 0, names: new Map(), prices: new Map(), full: new Map() };
   }
   return catalogCache;
 }
@@ -236,6 +271,57 @@ export async function loadDiscountContext({ costs = null, packs = null } = {}) {
   return buildDiscountContext({ suppliers, assignments, packs: packRows, skuCodeMap, packCodeMap, costs: costRows });
 }
 
+/**
+ * Precio sugerido para la publi Full de UNA variante (puro). `item`:
+ * `{ sku, currentPrice, units, dailySales, size?, selfDelivery? }`; `cost` = fila de product_costs
+ * (o null), `discount` = la config resuelta para el SKU.
+ * Los días en depósito salen de las unidades a mandar ÷ ventas por día de la publicación; sin
+ * ventas, `full.defaultDays` (y `estimatedDays: false` para avisarlo).
+ */
+export function quoteFullItem(item, { settings, dbSettings, full, cost = null, discount = null }) {
+  const est = estimateFullDays(item.units, item.dailySales);
+  const days = est ?? full.defaultDays;
+  const extra = computeFullExtra({ size: item.size, days, selfDelivery: !!item.selfDelivery }, full);
+  let unitCost = null;
+  let marginPct = null;
+  if (cost) {
+    const input = costToInput(cost, dbSettings, discount);
+    unitCost = round2(computePrices(input, settings).unitCost);
+    marginPct = input.marginPct;
+  }
+  const cmp = compareFullPrice({ unitCost, marginPct, currentPrice: Number(item.currentPrice) || 0, extra: extra.total }, settings);
+  return {
+    sku: item.sku,
+    unitCost,
+    marginPct,
+    units: Number(item.units) || 0,
+    days,
+    estimatedDays: est != null,
+    size: item.size || full.defaultSize,
+    extra,
+    ...cmp,
+    // El mayor entre "tu ganancia configurada" y "ganar lo mismo que hoy": la publi Full nunca
+    // arranca dejando menos que la normal (si hoy ganás más de lo configurado, se respeta).
+    suggested: Math.max(cmp.target?.price ?? 0, cmp.keepProfit.price),
+    oldStockWarning: extra.oldStock > 0,
+  };
+}
+
+/** Precio sugerido para la publi Full de varias variantes (lee costos y Ajustes). */
+export async function quoteFull(items = []) {
+  const db = await getPricingSettings();
+  const settings = buildSettings(db);
+  const full = buildFullSettings(db?.fullSettings);
+  const costs = await getAllProductCosts();
+  const ctx = await loadDiscountContext({ costs });
+  const costBySku = new Map(costs.map((c) => [c.sku, c]));
+  const quotes = items.map((it) => {
+    const cost = costBySku.get(it.sku) ?? null;
+    return quoteFullItem(it, { settings, dbSettings: db, full, cost, discount: cost ? resolveDiscount(it.sku, ctx) : null });
+  });
+  return { full, quotes };
+}
+
 /** Config completa para la UI (valores fijos + tramos), con fallback a los defaults. */
 export async function getConfig() {
   const [db, suppliers] = await Promise.all([getPricingSettings(), getSuppliersWithUsage()]);
@@ -258,6 +344,8 @@ export async function getConfig() {
     })),
     updatedAt: db?.updatedAt ?? null,
     suppliers,
+    // Costos de Envíos Full (los montos cambian: se editan en Ajustes).
+    full: buildFullSettings(db?.fullSettings),
   };
 }
 
@@ -288,6 +376,11 @@ async function getSuppliersWithUsage() {
 }
 
 export async function saveConfig(patch) {
+  // Costos de Full: se guardan ya normalizados (números, tamaños conocidos), fundidos sobre lo que había.
+  if (patch?.fullSettings && typeof patch.fullSettings === 'object') {
+    const prev = (await getPricingSettings())?.fullSettings ?? null;
+    patch = { ...patch, fullSettings: buildFullSettings({ ...buildFullSettings(prev), ...patch.fullSettings }) };
+  }
   await savePricingSettings(patch);
   if (Array.isArray(patch?.tiers)) await saveMlFeeTiers(patch.tiers);
   return getConfig();
@@ -302,7 +395,7 @@ export async function saveConfig(patch) {
  * escribió). Sin esto, justo después de "Aplicar" la fila seguiría diciendo "pendiente".
  */
 export async function getPreview(currentBySku = null) {
-  const { names, prices } = await loadCatalogContext();
+  const { names, prices, full: fullBySku = new Map() } = await loadCatalogContext();
   // Lo que coincide con un código y todavía no está mapeado toma su costo antes de armar la planilla.
   await autoMapFromLists(names, { throttle: true });
   const db = await getPricingSettings();
@@ -313,22 +406,31 @@ export async function getPreview(currentBySku = null) {
   const ctx = await loadDiscountContext({ costs, packs });
   const packBySku = buildSkuPackIndex(packs);
   const queuedItems = new Set(activeTasks.filter((t) => t.kind === 'price_ml').map((t) => String(t.itemId)));
-  return costs.map((cost) => ({
-    ...previewRow(
+  const fullSettings = buildFullSettings(db?.fullSettings);
+  return costs.map((cost) => {
+    const row = previewRow(
       cost, settings, db,
       (currentBySku ? currentBySku[cost.sku] : prices?.get(cost.sku)) || {},
       overridesBySku[cost.sku] || {},
       resolveDiscount(cost.sku, ctx),
-    ),
-    // Proveedor vigente (el que manda el costo) y todos a los que se le compra, el vigente primero.
-    supplierKey: cost.supplierKey ?? null,
-    suppliers: suppliersOf(cost.sku, ctx),
-    mlQueued: queuedItems.has(String(getMlItemBySku(cost.sku)?.itemId ?? '')),
-    // Nombre de la publicación: en un pack todos los modelos traen la MISMA descripción de la
-    // lista (`label`), así que sin esto no hay forma de distinguirlos.
-    name: names.get(cost.sku) ?? null,
-    pack: packBySku.get(cost.sku) || null,
-  }));
+    );
+    const full = fullPreview(row.valorFinal, fullBySku.get(cost.sku), settings, fullSettings);
+    if (full) full.queued = queuedItems.has(String(full.itemId));
+    return { ...row, full, ...previewExtras(cost) };
+  });
+
+  function previewExtras(cost) {
+    return {
+      // Proveedor vigente (el que manda el costo) y todos a los que se le compra, el vigente primero.
+      supplierKey: cost.supplierKey ?? null,
+      suppliers: suppliersOf(cost.sku, ctx),
+      mlQueued: queuedItems.has(String(getMlItemBySku(cost.sku)?.itemId ?? '')),
+      // Nombre de la publicación: en un pack todos los modelos traen la MISMA descripción de la
+      // lista (`label`), así que sin esto no hay forma de distinguirlos.
+      name: names.get(cost.sku) ?? null,
+      pack: packBySku.get(cost.sku) || null,
+    };
+  }
 }
 
 /**
@@ -398,9 +500,10 @@ export async function getPriceHistory(sku, limit = 50, offset = 0) {
  * @param {{ createdBy?: string|null }} opts quién aplicó (va al registro).
  */
 export async function enqueueApply(skus, channels = { ml: true, tn: true }, { createdBy = null } = {}) {
-  if (getResolvedSkus().length === 0) await loadCatalogContext();
+  const { full: fullBySku = new Map() } = await loadCatalogContext();
   const db = await getPricingSettings();
   const settings = buildSettings(db);
+  const fullSettings = buildFullSettings(db?.fullSettings);
   const overridesBySku = await buildOverridesBySku();
   const ctx = await loadDiscountContext();
   const results = [];
@@ -441,6 +544,23 @@ export async function enqueueApply(skus, channels = { ml: true, tn: true }, { cr
           mlTaskId: taskId, itemId: mlItem.itemId, variationId: mlItem.variationId ?? null,
         });
       }
+    }
+
+    // ── Publi Full del producto (`<sku>-FULL`): su propio precio, más caro (depósito + colecta) ──
+    const full = channels.ml !== false ? fullBySku.get(sku) : null;
+    if (full) {
+      const fp = fullPreview(prices.valorFinal, full, settings, fullSettings);
+      const fullSku = fullSkuOf(sku);
+      const taskId = await enqueueMlPrice(fullSku, full.itemId, full.variationId ?? null, fp.suggested);
+      const ok = taskId != null;
+      results.push(ok
+        ? { sku: fullSku, channel: 'ml', ok: true, taskId, price: fp.suggested }
+        : { sku: fullSku, channel: 'ml', ok: false, reason: 'no se pudo encolar', price: fp.suggested });
+      runItems.push({
+        sku: fullSku, channel: 'ml', status: ok ? 'queued' : 'failed', price: fp.suggested,
+        reason: ok ? null : 'no se pudo encolar', productLabel: label ? `${label} (Full)` : 'Publi Full',
+        mlTaskId: taskId, itemId: full.itemId, variationId: full.variationId ?? null,
+      });
     }
 
     // ── Tienda Nube: se publica el precio de lista (o el ajustado), vía bulk ──

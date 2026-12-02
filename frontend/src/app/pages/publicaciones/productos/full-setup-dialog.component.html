@@ -1,0 +1,209 @@
+<div class="fs-backdrop" (click)="step() === 'progress' && !jobDone() ? null : closed.emit()">
+  <div class="fs-card" (click)="$event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="fs-title">
+    <header>
+      <h2 id="fs-title"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Pasar a Full</h2>
+      <p>{{ productName() }}</p>
+      <ol class="fs-steps" aria-label="Pasos">
+        <li [class.on]="step() === 'choose'">1 · Variantes y reserva</li>
+        <li [class.on]="step() === 'price'">2 · Precio Full</li>
+        <li [class.on]="step() === 'review'">3 · Revisar</li>
+        <li [class.on]="step() === 'progress'">4 · Progreso</li>
+      </ol>
+    </header>
+
+    <div class="fs-body">
+      @if (loading()) {
+        <p class="fs-msg">Cargando…</p>
+      } @else if (!plan()?.publications?.length) {
+        <p class="fs-msg">{{ error() || 'Este producto no tiene publicaciones de Mercado Libre para pasar a Full.' }}</p>
+      } @else if (step() === 'choose') {
+        @if (plan()!.publications.length > 1) {
+          <label class="fs-field">
+            <span>Publicación que va a Full</span>
+            <select class="zc-input" [value]="pubId()" (change)="selectPublication($any($event.target).value)">
+              @for (p of plan()!.publications; track p.id) {
+                <option [value]="p.id">{{ p.title }} · {{ p.soldQuantity }} vendidos</option>
+              }
+            </select>
+          </label>
+        }
+        <p class="fs-hint">
+          La publicación que elegís (la que tiene las ventas y el posicionamiento) es la que va a Full y pasa a SKU <code>-FULL</code>.
+          Se crea una copia con el SKU de siempre que sigue sincronizada con Tienda Nube.
+          @if (wholeItem() && rows().length > 1) { Las variantes que no mandes quedan en la copia y la original las tiene en 0. }
+        </p>
+        <p class="fs-hint"><b>Reserva:</b> las unidades que hasta el retiro vende solo la publi Full. El resto lo comparten la copia y TN.</p>
+
+        <ul class="fs-rows">
+          @for (r of rows(); track r.key) {
+            <li class="fs-row" [class.off]="!r.full">
+              @if (rows().length > 1) {
+                <button type="button" class="fs-check" role="checkbox" [attr.aria-checked]="r.full" [disabled]="!!r.v.blocked"
+                        (click)="toggle(r.key)" [attr.aria-label]="'Mandar ' + variantLabel(r.v) + ' a Full'">
+                  <i class="ti" [class.ti-check]="r.full" aria-hidden="true"></i>
+                </button>
+              }
+              <div class="fs-name">
+                <b>{{ variantLabel(r.v) }}</b>
+                @if (r.v.blocked) {
+                  <span class="fs-blocked">{{ r.v.blocked }}</span>
+                } @else {
+                  <code>{{ r.v.sku }}</code>@if (r.full) { <span class="fs-arrow">→</span> <code>{{ r.v.fullSku }}</code> }
+                }
+              </div>
+              <div class="fs-num" data-label="Stock hoy"><small>Stock hoy</small><b>{{ r.v.stock }}</b></div>
+              @if (r.full) {
+                <div class="fs-num fs-reserve" data-label="Reserva Full">
+                  <small>Reserva Full</small>
+                  <span class="fs-stepper">
+                    <button type="button" (click)="setReserve(r.key, r.reserve - 1, r.v.stock)" [disabled]="r.reserve <= 0" aria-label="Uno menos">−</button>
+                    <input type="number" inputmode="numeric" min="0" [max]="r.v.stock" [value]="r.reserve"
+                           (change)="setReserve(r.key, $any($event.target).value, r.v.stock)" aria-label="Reserva para la publi Full" />
+                    <button type="button" (click)="setReserve(r.key, r.reserve + 1, r.v.stock)" [disabled]="r.reserve >= r.v.stock" aria-label="Uno más">+</button>
+                  </span>
+                </div>
+              } @else {
+                <div class="fs-num"><small>Reserva Full</small><b class="muted">—</b></div>
+              }
+              <div class="fs-num"><small>Copia + TN</small><b>{{ r.copy }}</b></div>
+              @if (r.full) { <p class="fs-why">{{ r.v.why }} Sugerido: {{ r.v.suggestedReserve }}.</p> }
+            </li>
+          }
+        </ul>
+      } @else if (step() === 'price') {
+        <p class="fs-hint">
+          En Full pagás lo mismo que hoy (comisión, cargo fijo, envío gratis desde el umbral) <b>más</b> el depósito y la colecta.
+          Te sugerimos el mayor entre ganar lo que tenés configurado en Precios y ganar lo mismo que hoy (resaltado); abajo ves cuánto ganarías si dejás el precio de hoy.
+        </p>
+        <label class="fs-inline">
+          <button type="button" class="fs-check" role="checkbox" [attr.aria-checked]="selfDelivery()" (click)="toggleSelfDelivery()" aria-label="La llevo yo al depósito">
+            <i class="ti" [class.ti-check]="selfDelivery()" aria-hidden="true"></i>
+          </button>
+          La llevo yo al depósito de ML (sin costo de colecta)
+        </label>
+        @if (quoting() && !quotes().length) { <p class="fs-msg">Calculando…</p> }
+        <ul class="fs-rows">
+          @for (r of chosen(); track r.key) {
+            @let q = quoteFor(r.key);
+            <li class="fs-quote">
+              <div class="fs-qhead">
+                <b>{{ variantLabel(r.v) }}</b>
+                <code>{{ r.v.fullSku }}</code>
+              </div>
+              <div class="fs-qinputs">
+                <label class="fs-field">
+                  <span>Unidades a mandar</span>
+                  <input class="zc-input" type="number" inputmode="numeric" min="0" [value]="sendUnits()[r.key] ?? r.reserve" (change)="setUnits(r.key, $any($event.target).value)" />
+                </label>
+                <label class="fs-field">
+                  <span>Tamaño en Full</span>
+                  <select class="zc-input" [value]="sizes()[r.key] ?? ''" (change)="setSize(r.key, $any($event.target).value)">
+                    @for (z of fullSizes; track z.key) { <option [value]="z.key" [selected]="sizes()[r.key] === z.key">{{ z.label }}</option> }
+                  </select>
+                </label>
+              </div>
+              @if (q) {
+                <p class="fs-extra">
+                  Full te cuesta <b>{{ money(q.extra.total) }} por unidad</b>:
+                  depósito {{ money(q.extra.storage) }} · colecta {{ money(q.extra.pickup) }}@if (q.extra.oldStock) { · stock antiguo {{ money(q.extra.oldStock) }} }.
+                  @if (q.estimatedDays) { Se venderían en ~{{ q.days }} días ({{ q.dailySales }} por día). }
+                  @else { Sin ventas en 30 días: calculamos {{ q.days }} días. }
+                </p>
+                @if (q.oldStockWarning) {
+                  <p class="fs-warn"><i class="ti ti-alert-triangle" aria-hidden="true"></i> A este ritmo pasan los 120 días y ML cobra recargo por stock antiguo: mandá menos unidades.</p>
+                }
+                <table class="fs-cmp">
+                  <thead><tr><th></th><th class="num">Precio</th><th class="num">Te deja ML</th><th class="num">Ganancia</th></tr></thead>
+                  <tbody>
+                    <tr><td>Hoy (publi normal)</td><td class="num">{{ money(q.current.price) }}</td><td class="num">{{ money(q.current.net) }}</td><td class="num">{{ money(q.current.profit) }}</td></tr>
+                    @if (q.target) {
+                      <tr [class.hl]="q.suggested === q.target.price"><td>Full con tu ganancia ({{ q.marginPct }}%)</td><td class="num">{{ money(q.target.price) }}</td><td class="num">{{ money(q.target.net) }}</td><td class="num">{{ money(q.target.profit) }}</td></tr>
+                    }
+                    <tr [class.hl]="q.suggested === q.keepProfit.price && q.suggested !== q.target?.price"><td>Full ganando lo mismo que hoy</td><td class="num">{{ money(q.keepProfit.price) }}</td><td class="num">{{ money(q.keepProfit.net) }}</td><td class="num">{{ money(q.keepProfit.profit) }}</td></tr>
+                    <tr><td>Full dejando el precio de hoy</td><td class="num">{{ money(q.samePrice.price) }}</td><td class="num">{{ money(q.samePrice.net) }}</td><td class="num">{{ money(q.samePrice.profit) }}</td></tr>
+                  </tbody>
+                </table>
+                @if (q.unitCost == null) { <p class="fs-why">Sin costo cargado en Precios: no podemos calcular la ganancia, solo comparar con lo que te deja hoy.</p> }
+                @else { <p class="fs-why">Costo del producto {{ money(q.unitCost) }}.</p> }
+                @for (j of q.jumps; track j.at) { <p class="fs-warn"><i class="ti ti-alert-triangle" aria-hidden="true"></i> {{ j.text }}</p> }
+              }
+            </li>
+          }
+        </ul>
+        @if (priceItems().length) {
+          <div class="fs-apply">
+            <label class="fs-inline">
+              <button type="button" class="fs-check" role="checkbox" [attr.aria-checked]="applyPrice()" (click)="applyPrice.set(!applyPrice())" aria-label="Cambiar el precio de la publi Full">
+                <i class="ti" [class.ti-check]="applyPrice()" aria-hidden="true"></i>
+              </button>
+              Cambiar el precio de la publi Full
+            </label>
+            @if (applyPrice()) {
+              @for (it of priceItems(); track it.itemId) {
+                <label class="fs-field fs-price">
+                  <span>{{ priceItems().length > 1 ? it.names.join(', ') : 'Precio de la publi Full' }} · hoy {{ money(it.current) }}@if (wholeItem() && it.names.length > 1) { (mismo precio para todas las variantes) }</span>
+                  <input class="zc-input" type="number" inputmode="numeric" min="1" [value]="prices()[it.itemId] ?? it.suggested" (change)="setPrice(it.itemId, $any($event.target).value)" />
+                </label>
+              }
+              <p class="fs-why">Se cambia al pasar a Full, por la Cola ML. La publi normal y Tienda Nube quedan con su precio.</p>
+            }
+          </div>
+        }
+      } @else if (step() === 'review') {
+        <ul class="fs-plan">
+          <li><i class="ti ti-copy" aria-hidden="true"></i><div><b>Crear la publicación normal</b>
+            <span>Copia de la original (fotos, descripción, características, envío) con los SKU de siempre. Sigue sincronizada con Tienda Nube.</span></div></li>
+          <li><i class="ti ti-tag" aria-hidden="true"></i><div><b>Renombrar la original</b>
+            <span>@for (r of chosen(); track r.key) { <code>{{ r.v.sku }}</code> → <code>{{ r.v.fullSku }}</code>{{ $last ? '.' : ', ' }} } Se hace después de crear la copia.</span></div></li>
+          <li><i class="ti ti-packages" aria-hidden="true"></i><div><b>Repartir el stock</b>
+            <span>@for (r of rows(); track r.key) { {{ variantLabel(r.v) }}: @if (r.full) { Full {{ r.reserve }} · normal y TN {{ r.copy }} } @else { queda en la normal y TN ({{ r.copy }}) }{{ $last ? '' : ' — ' }} }</span></div></li>
+          @if (applyPrice() && priceItems().length) {
+            <li><i class="ti ti-currency-dollar" aria-hidden="true"></i><div><b>Precio de la publi Full</b>
+              <span>@for (it of priceItems(); track it.itemId) { {{ money(it.current) }} → {{ money(prices()[it.itemId]) }}{{ $last ? '' : ' — ' }} }</span></div></li>
+          }
+          <li><i class="ti ti-shield-check" aria-hidden="true"></i><div><b>Desde ahora</b>
+            <span>Las ventas de la publi Full no tocan Tienda Nube y siguen apareciendo en Para despachar hasta que ML se lleve la mercadería. El envío a Full lo armás desde el panel de ML.</span></div></li>
+        </ul>
+      } @else {
+        <p class="fs-msg-top">
+          @if (!jobDone()) { Haciendo los cambios en Mercado Libre y Tienda Nube… podés cerrar: sigue en el servidor. }
+          @else if (jobStatus() === 'done') { <span class="ok"><i class="ti ti-circle-check"></i> Listo. Ahora armá el envío a Full desde el panel de Mercado Libre.</span> }
+          @else { <span class="err"><i class="ti ti-alert-triangle"></i> Algunos pasos fallaron ({{ unitsOk() }} de {{ units().length }} hechos). Podés reintentar desde Publicaciones → Historial: no duplica lo hecho.</span> }
+        </p>
+        <ul class="fs-prog">
+          @for (u of units(); track u.unitKey) {
+            <li [class]="u.status">
+              <i class="ti" [class.ti-circle-check]="u.status === 'ok'" [class.ti-alert-circle]="u.status === 'error'" [class.ti-clock]="u.status === 'pending'" aria-hidden="true"></i>
+              <div><b>{{ unitLabel(u) }}</b>@if (u.detail) { <span>{{ u.detail }}</span> }</div>
+            </li>
+          } @empty {
+            <li class="pending"><i class="ti ti-clock" aria-hidden="true"></i><div><b>En cola…</b></div></li>
+          }
+        </ul>
+      }
+      @if (error() && plan()?.publications?.length) { <p class="fs-error" role="alert">{{ error() }}</p> }
+    </div>
+
+    <footer>
+      @switch (step()) {
+        @case ('choose') {
+          <button type="button" class="zc-btn" (click)="closed.emit()">Cancelar</button>
+          <button type="button" class="zc-btn primary" [disabled]="!canContinue()" (click)="goToPrice()">Siguiente</button>
+        }
+        @case ('price') {
+          <button type="button" class="zc-btn" (click)="step.set('choose')">Atrás</button>
+          <button type="button" class="zc-btn primary" [disabled]="quoting()" (click)="step.set('review')">Siguiente</button>
+        }
+        @case ('review') {
+          <button type="button" class="zc-btn" (click)="step.set('price')">Atrás</button>
+          <button type="button" class="zc-btn primary" [disabled]="saving()" (click)="start()">
+            <i class="ti ti-building-warehouse" aria-hidden="true"></i> {{ saving() ? 'Empezando…' : 'Pasar a Full' }}
+          </button>
+        }
+        @default {
+          <button type="button" class="zc-btn primary" (click)="closed.emit()">{{ jobDone() ? 'Cerrar' : 'Seguir en segundo plano' }}</button>
+        }
+      }
+    </footer>
+  </div>
+</div>

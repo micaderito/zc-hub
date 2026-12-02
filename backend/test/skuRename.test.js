@@ -57,3 +57,10 @@ test('sin foto previa (arranque) no se detecta nada', () => {
 test('espacios alrededor del SKU no cuentan como cambio', () => {
   assert.deepEqual(detect(snap([ml('MLA1', 1, 'A')]), snap([ml('MLA1', 1, ' A ')])).renames, []);
 });
+
+test('pasar una publi a Full (A → A-FULL) no es un renombre aunque A quede sin uso', () => {
+  const prev = skuIndex({ mlRows: [{ itemId: 'MLA1', variationId: '1', sku: '39000' }], tnRows: [] });
+  const { renames, skipped } = detectSkuRenames(prev, { mlRows: [{ itemId: 'MLA1', variationId: '1', sku: '39000-FULL' }], tnRows: [] });
+  assert.deepEqual(renames, []);
+  assert.deepEqual(skipped, [{ from: '39000', reason: 'to_full', to: ['39000-FULL'] }]);
+});

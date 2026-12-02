@@ -6,7 +6,9 @@ import { Router } from 'express';
 import { getCatalogRows, refreshAnalysis, patchTnSku } from '../services/conflictsService.js';
 import { persistSkuToChannels } from '../services/syncService.js';
 import { buildHubProducts, queryHubProducts, linkCandidates } from '../services/hubProductsService.js';
-import { listActivePublicationEdits } from '../db.js';
+import crypto from 'crypto';
+import { listActivePublicationEdits, getRecentSalesBySku, createPublishJob, enqueueMlTask } from '../db.js';
+import { planFullSetup, buildFullSetupPayload, fullReserves, planFullMove, planFullSent, applyFullWrites } from '../services/mlFullSetup.js';
 
 export const hubProductsRoutes = Router();
 
@@ -53,7 +55,7 @@ hubProductsRoutes.get('/:key', async (req, res) => {
     const group = buildHubProducts(catalog).find((g) => g.key === req.params.key);
     if (!group) return res.status(404).json({ error: 'No encontramos ese producto. Puede que haya cambiado al vincular una variante: volvé a la lista.' });
     const edit = (await listActivePublicationEdits())[group.key] || null;
-    res.json({ ...group, edit });
+    res.json({ ...group, edit, fullReserves: fullReserves(group) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -96,6 +98,164 @@ hubProductsRoutes.post('/link', async (req, res) => {
     // se actualiza ya y la lista lo muestra vinculado sin esperar el webhook.
     if (entry.tiendanube) await patchTnSku(Number(tn.productId), Number(tn.variantId), sku).catch(() => {});
     res.json({ ok: true, sku, pendingMl: !!entry.mercadolibre });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/** Producto del hub + lo que se puede pasar a Full, con la sugerencia de reparto (ventas de 30 días). */
+async function loadFullPlan(key) {
+  const catalog = await getCatalogRows();
+  const group = buildHubProducts(catalog).find((g) => g.key === key);
+  if (!group) return { group: null, plan: null };
+  const skus = group.rows.map((r) => r.sku).filter(Boolean);
+  const sales = await getRecentSalesBySku(skus, 30);
+  return { group, plan: planFullSetup(group, sales) };
+}
+
+/** "Pasar a Full": qué publicaciones y variantes se pueden mandar, con la reserva sugerida. */
+hubProductsRoutes.get('/:key/full-plan', async (req, res) => {
+  try {
+    const { group, plan } = await loadFullPlan(req.params.key);
+    if (!group) return res.status(404).json({ error: 'No encontramos ese producto. Volvé a la lista.' });
+    res.json(plan);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/**
+ * "Pasar a Full" → precio: precio sugerido para la publi Full de cada variante (services/pricingService
+ * quoteFull) con lo que cuesta Full por unidad (almacenamiento, colecta, stock antiguo).
+ * Body: `{ variants: [{ itemId, variationId, units, size?, selfDelivery? }] }`. Los días en depósito
+ * salen de las ventas de 30 días de ESA publicación.
+ */
+hubProductsRoutes.post('/:key/full-quote', async (req, res) => {
+  try {
+    const catalog = await getCatalogRows();
+    const group = buildHubProducts(catalog).find((g) => g.key === req.params.key);
+    if (!group) return res.status(404).json({ error: 'No encontramos ese producto. Volvé a la lista.' });
+    const wanted = Array.isArray(req.body?.variants) ? req.body.variants : [];
+    const rowOf = (v) => group.rows.find((r) => r.ml && !r.full && r.ml.itemId === v.itemId && String(r.ml.variationId ?? '') === String(v.variationId ?? ''));
+    const picked = wanted.map((v) => ({ v, row: rowOf(v) })).filter((x) => x.row?.sku);
+    const sales = await getRecentSalesBySku(picked.map((x) => x.row.sku), 30);
+    const items = picked.map(({ v, row }) => {
+      const sold = sales.ml
+        .filter((s) => s.sku === row.sku && s.itemId === row.ml.itemId && (!row.ml.variationId || !s.variationId || String(s.variationId) === String(row.ml.variationId)))
+        .reduce((a, s) => a + s.qty, 0);
+      return {
+        itemId: row.ml.itemId,
+        variationId: row.ml.variationId || null,
+        sku: row.sku,
+        currentPrice: Number(row.ml.price) || 0,
+        units: Math.max(0, Math.floor(Number(v.units) || 0)),
+        dailySales: sold / 30,
+        size: v.size,
+        selfDelivery: !!v.selfDelivery,
+      };
+    });
+    // Import perezoso: pricingService arrastra media base y esta ruta casi nunca lo necesita.
+    const { quoteFull } = await import('../services/pricingService.js');
+    const { full, quotes } = await quoteFull(items);
+    res.json({ full, quotes: quotes.map((q, i) => ({ ...q, itemId: items[i].itemId, variationId: items[i].variationId, dailySales: Math.round(items[i].dailySales * 100) / 100 })) });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/**
+ * "Pasar a Full": encola el job que copia la publicación, renombra la original a `-FULL` y reparte
+ * el stock (services/mlFullSetup.js). Body: `{ publicationId, variants: [{ itemId, variationId, full, reserve }] }`.
+ * Devuelve 202 `{ jobId }`; el progreso se lee con GET /api/products/jobs/:id.
+ */
+hubProductsRoutes.post('/:key/full', async (req, res) => {
+  try {
+    const { group, plan } = await loadFullPlan(req.params.key);
+    if (!group) return res.status(404).json({ error: 'No encontramos ese producto. Volvé a la lista.' });
+    let payload;
+    try {
+      payload = buildFullSetupPayload(group, plan, req.body || {});
+    } catch (e) {
+      return res.status(e.status || 400).json({ error: e.message });
+    }
+    const jobId = crypto.randomBytes(12).toString('hex');
+    const created = await createPublishJob({
+      id: jobId,
+      channels: 'ml',
+      kind: 'full',
+      productName: `Pasar a Full · ${payload.title}`,
+      productSku: payload.variants.find((v) => v.full)?.sku ?? null,
+      payloadJson: JSON.stringify(payload),
+    });
+    if (!created) return res.status(500).json({ error: 'No se pudo encolar. Revisá la conexión con la base de datos.' });
+    res.status(202).json({ jobId });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/** Grupo del hub por clave, o responde 404. */
+async function groupOr404(req, res) {
+  const catalog = await getCatalogRows();
+  const group = buildHubProducts(catalog).find((g) => g.key === req.params.key);
+  if (!group) res.status(404).json({ error: 'No encontramos ese producto. Volvé a la lista.' });
+  return group;
+}
+
+async function runFullWrites(writes) {
+  // Import perezoso: tnManualWrites arrastra la foto del catálogo y casi ninguna ruta lo usa.
+  const { setTnStockManual } = await import('../services/tnManualWrites.js');
+  return applyFullWrites(writes, { enqueueMlTask, setTnStockManual });
+}
+
+/** Reservas de las publis Full en preparación del producto (stock propio de la Full vs. copia + TN). */
+hubProductsRoutes.get('/:key/full-reserves', async (req, res) => {
+  try {
+    const group = await groupOr404(req, res);
+    if (!group) return;
+    res.json({ reserves: fullReserves(group) });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/**
+ * "Pasar unidades" entre la reserva de la publi Full y la copia + TN. Body `{ sku, qty }`
+ * (qty > 0 = a la Full, qty < 0 = de vuelta a la copia). El total no cambia.
+ */
+hubProductsRoutes.post('/:key/full/move', async (req, res) => {
+  try {
+    const group = await groupOr404(req, res);
+    if (!group) return;
+    let plan;
+    try {
+      plan = planFullMove(group, String(req.body?.sku || ''), req.body?.qty);
+    } catch (e) {
+      return res.status(e.status || 400).json({ error: e.message });
+    }
+    const results = await runFullWrites(plan.writes);
+    res.json({ ok: results.every((r) => r.ok), results });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/**
+ * "Mandé unidades a Full" (día del retiro). Body `{ variants: [{ sku, units }] }`: la reserva queda
+ * en 0 y la diferencia con lo mandado vuelve a (o sale de) la copia + TN.
+ */
+hubProductsRoutes.post('/:key/full/sent', async (req, res) => {
+  try {
+    const group = await groupOr404(req, res);
+    if (!group) return;
+    let plan;
+    try {
+      plan = planFullSent(group, req.body?.variants);
+    } catch (e) {
+      return res.status(e.status || 400).json({ error: e.message });
+    }
+    const results = await runFullWrites(plan.writes);
+    res.json({ ok: results.every((r) => r.ok), summary: plan.summary, results });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

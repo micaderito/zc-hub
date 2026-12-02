@@ -68,6 +68,7 @@
                 <span class="ph-ch">
                   @if (p.mlCount) { <span><span class="stock-dot ml"></span>ML <b>{{ p.mlCount }}</b></span> }
                   @if (p.tnCount) { <span><span class="stock-dot tn"></span>TN <b>{{ p.tnCount }}</b></span> }
+                  @if (p.hasFull) { <span class="hp-full"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Full {{ p.fullStock }}</span> }
                   @if (p.status === 'desync') {
                     <span class="ph-warn">stock {{ p.mlStock }} / {{ p.tnStock }}</span>
                   } @else if (p.status === 'only_ml') {
@@ -120,6 +121,10 @@
         <p class="hp-banner ok" role="status"><i class="ti ti-check" aria-hidden="true"></i> {{ notice() }}</p>
       }
 
+      @if (d.fullReserves?.length) {
+        <zc-full-reserves [productKey]="d.key" [reserves]="d.fullReserves!" (changed)="onFullChanged($event)" />
+      }
+
       <div class="ph-seg" role="tablist">
         <button type="button" role="tab" [class.on]="phoneTab() === 'variants'" [attr.aria-selected]="phoneTab() === 'variants'" (click)="phoneTab.set('variants')">
           Variantes <span class="ph-cnt" [class.warn]="issueCount(d) > 0">{{ issueCount(d) || d.rows.length }}</span>
@@ -158,6 +163,11 @@
                 <span class="ph-p">{{ money(t.price) }}</span>
                 <span class="ph-s" [class.warn]="stockDiffers(r)">{{ t.stock }}</span>
               </div>
+            } @else if (r.full) {
+              <div class="ph-side missing">
+                <span class="ph-chl tn">TN</span>
+                <span class="ph-n"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Publi Full: no se sincroniza con TN</span>
+              </div>
             } @else {
               <div class="ph-side missing">
                 <span class="ph-chl tn">TN</span>
@@ -180,6 +190,7 @@
               <span class="ph-chl ml">ML-{{ i + 1 }}</span>
               <span class="ph-pub-main">
                 <b>{{ p.title }}</b>
+                @if (p.full) { <span class="hp-full"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Full · no sincroniza</span> }
                 <span>{{ p.itemId }} · {{ formatLabel(p) }}@if (p.soldQuantity) { · {{ p.soldQuantity }} vendidos }@if (p.status && p.status !== 'active') { · <span class="hp-paused">{{ mlStatusLabel(p.status) }}</span> }</span>
               </span>
               <a [href]="mlUrl(p.itemId)" target="_blank" rel="noopener" aria-label="Ver en Mercado Libre"><i class="ti ti-external-link"></i></a>
@@ -200,6 +211,9 @@
       }
 
       <div class="ph-cta" *zcCanWrite>
+        @if (canSetupFull(d)) {
+          <button type="button" class="zc-btn" (click)="fullSetup.set(true)"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Pasar a Full</button>
+        }
         <a class="zc-btn primary" [routerLink]="['/publicaciones', d.key, 'editar']">
           <i class="ti ti-pencil" aria-hidden="true"></i> {{ d.edit ? 'Seguir editando' : 'Editar publicación' }}
         </a>
@@ -250,6 +264,7 @@
                   <span class="hp-item-meta">
                     @if (p.mlCount) { <span class="zc-badge ml">ML × {{ p.mlCount }}</span> } @else { <span class="zc-badge off">sin ML</span> }
                     @if (p.tnCount) { <span class="zc-badge tn">TN × {{ p.tnCount }}</span> } @else { <span class="zc-badge off">sin TN</span> }
+                    @if (p.hasFull) { <span class="hp-full" title="Tiene una publicación de Full: su stock no se sincroniza"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Full · {{ p.fullStock }}</span> }
                     <span>{{ p.variantCount }} {{ p.variantCount === 1 ? 'variante' : 'variantes' }}</span>
                   </span>
                 </span>
@@ -291,6 +306,11 @@
             </div>
           </div>
           <div class="hp-dhead-actions" *zcCanWrite>
+            @if (canSetupFull(d)) {
+              <button type="button" class="zc-btn small" (click)="fullSetup.set(true)" title="Duplica la publicación: la original va a Full con SKU -FULL y la copia sigue sincronizada con TN">
+                <i class="ti ti-building-warehouse"></i> Pasar a Full
+              </button>
+            }
             <a class="zc-btn primary small" [routerLink]="['/publicaciones', d.key, 'editar']">
               <i class="ti ti-pencil"></i> {{ d.edit ? 'Seguir editando' : 'Editar publicación' }}
             </a>
@@ -307,11 +327,14 @@
             <div class="hp-pubcol">
               <h4><span class="dot ml"></span> Mercado Libre</h4>
               @for (p of d.ml; track p.itemId; let i = $index) {
-                <div class="hp-pub" [class.hl]="isHovered('ml', p.itemId)">
+                <div class="hp-pub" [class.hl]="isHovered('ml', p.itemId)" [class.is-full]="p.full">
                   <span class="hp-key ml">ML-{{ i + 1 }}</span>
                   <div class="hp-pub-main">
                     <span class="hp-pub-title" [title]="p.title">{{ p.title }}</span>
                     <span class="hp-pub-sub">
+                      @if (p.full) {
+                        <span class="hp-full" title="Su stock es propio (reserva o depósito de ML) y no se sincroniza con Tienda Nube"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Full · no sincroniza</span>
+                      }
                       <code>{{ p.itemId }}</code>
                       <span>{{ formatLabel(p) }}</span>
                       @if (p.soldQuantity) { <span>{{ p.soldQuantity }} vendidos</span> }
@@ -348,6 +371,10 @@
           </div>
         </div>
 
+        @if (d.fullReserves?.length) {
+          <zc-full-reserves [productKey]="d.key" [reserves]="d.fullReserves!" (changed)="onFullChanged($event)" />
+        }
+
         <div class="hp-variants zc-card">
           <h3>Variantes <span>una fila por SKU · <span class="hint-mouse">pasá el mouse</span><span class="hint-touch">tocá una fila</span> para ver a qué publicación pertenece</span></h3>
           <div class="table-scroll">
@@ -377,7 +404,9 @@
                       </td>
                     }
                     <td class="bridge cell-wide">
-                      @if (r.ml && r.tn) {
+                      @if (r.full) {
+                        <span class="hp-bridge off" title="Publi Full: stock propio, no se sincroniza"><i class="ti ti-building-warehouse"></i></span><span class="hp-bridge-txt">Full · no sincroniza</span>
+                      } @else if (r.ml && r.tn) {
                         <span class="hp-bridge ok" title="Vinculadas por SKU"><i class="ti ti-link"></i></span><span class="hp-bridge-txt">Vinculadas por SKU</span>
                       } @else {
                         <span class="hp-bridge off" title="Sin par"><i class="ti ti-unlink"></i></span><span class="hp-bridge-txt">Sin par</span>
@@ -390,6 +419,10 @@
                       </td>
                       <td class="num" data-label="Precio TN">{{ money(t.price) }}</td>
                       <td class="num" data-label="Stock TN" [class.diff]="stockDiffers(r)">{{ t.stock }}</td>
+                    } @else if (r.full) {
+                      <td class="cell-wide ch-tn" colspan="3" data-label="Tienda Nube">
+                        <span class="muted">Publi Full: su stock no se sincroniza con TN</span>
+                      </td>
                     } @else {
                       <td class="cell-wide ch-tn" colspan="3" data-label="Tienda Nube">
                         <span class="muted">No está en TN</span>
@@ -411,6 +444,10 @@
       }
     </section>
   </div>
+}
+
+@if (fullSetup() && detail(); as d) {
+  <zc-full-setup-dialog [productKey]="d.key" [productName]="d.name" (finished)="onFullFinished()" (closed)="fullSetup.set(false)" />
 }
 
 @if (linking(); as r) {

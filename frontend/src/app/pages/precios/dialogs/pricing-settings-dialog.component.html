@@ -74,6 +74,42 @@
             }
           </tbody>
         </table>
+
+        @if (fullDraft(); as f) {
+          <h3 class="modal-sub"><i class="ti ti-building-warehouse"></i> Envíos Full de ML</h3>
+          <p class="modal-note">Lo que cobra ML por tener la mercadería en su depósito y por ir a buscarla. Se suma al precio sugerido de la publi Full. Montos del centro de ayuda de ML: revisalos cuando cambien.</p>
+          <div class="tbl-scroll">
+            <table class="tiers full-costs">
+              <thead><tr><th>Tamaño</th><th class="num">Por día ($)</th><th class="num">Stock 4-6 meses ($/mes)</th><th class="num">6-12 meses ($/mes)</th></tr></thead>
+              <tbody>
+                @for (z of fullSizes; track z.key) {
+                  <tr>
+                    <td>{{ z.label }}</td>
+                    <td class="num"><input type="number" inputmode="decimal" step="0.01" [ngModel]="f.storagePerDay[z.key]" (ngModelChange)="updateFullBySize('storagePerDay', z.key, $event)" [attr.aria-label]="'Almacenamiento por día, ' + z.label" /></td>
+                    <td class="num"><input type="number" inputmode="decimal" [ngModel]="f.oldStock4to6[z.key]" (ngModelChange)="updateFullBySize('oldStock4to6', z.key, $event)" [attr.aria-label]="'Stock antiguo 4 a 6 meses, ' + z.label" /></td>
+                    <td class="num"><input type="number" inputmode="decimal" [ngModel]="f.oldStock6to12[z.key]" (ngModelChange)="updateFullBySize('oldStock6to12', z.key, $event)" [attr.aria-label]="'Stock antiguo 6 a 12 meses, ' + z.label" /></td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+          <div class="grid2">
+            <label class="fld">Colecta: costo por retiro ($)
+              <input type="number" inputmode="decimal" [ngModel]="f.pickupCost" (ngModelChange)="updateFull('pickupCost', $event)" />
+            </label>
+            <label class="fld">Unidades por retiro
+              <input type="number" inputmode="numeric" [ngModel]="f.pickupUnits" (ngModelChange)="updateFull('pickupUnits', $event)" />
+            </label>
+            <label class="fld">Tamaño por default
+              <select [ngModel]="f.defaultSize" (ngModelChange)="updateFull('defaultSize', $event)">
+                @for (z of fullSizes; track z.key) { <option [value]="z.key">{{ z.label }}</option> }
+              </select>
+            </label>
+            <label class="fld">Días en depósito sin ventas
+              <input type="number" inputmode="numeric" [ngModel]="f.defaultDays" (ngModelChange)="updateFull('defaultDays', $event)" />
+            </label>
+          </div>
+        }
       </div>
       <div class="modal-foot">
         @if (errorMsg()) { <span class="pr-error inline">{{ errorMsg() }}</span> }

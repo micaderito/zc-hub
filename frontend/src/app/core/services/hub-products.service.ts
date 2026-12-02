@@ -1,3 +1,4 @@
+import type { FullSettings, FullSize } from './pricing.service';
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { lastValueFrom } from 'rxjs';
@@ -9,9 +10,10 @@ import { ApiService } from './api.service';
  * - `duplicate`: un SKU se repite en un mismo canal (no se sabe cuál es el par de cuál);
  * - `desync`: todo vinculado pero el stock no coincide;
  * - `only_ml` / `only_tn`: publicado en un solo canal;
+ * - `full`: publicación de Full de ML (SKU `-FULL`): stock propio, no se sincroniza con TN;
  * - `linked`: todo vinculado y con el mismo stock.
  */
-export type HubStatus = 'orphan' | 'duplicate' | 'desync' | 'only_ml' | 'only_tn' | 'linked';
+export type HubStatus = 'orphan' | 'duplicate' | 'desync' | 'only_ml' | 'only_tn' | 'linked' | 'full';
 
 /** Fila de la lista de productos del hub. */
 export interface HubProductSummary {
@@ -24,6 +26,10 @@ export interface HubProductSummary {
   variantCount: number;
   mlStock: number;
   tnStock: number;
+  /** Tiene una publicación de Full de ML (SKU `-FULL`) junto a la normal. */
+  hasFull?: boolean;
+  /** Stock de la publi Full (reserva o depósito de ML): no se sincroniza con nadie. */
+  fullStock?: number;
   /** Edición abierta (Publicaciones → Editar) que todavía no se guardó ni descartó. */
   edit?: HubOpenEdit | null;
 }
@@ -54,6 +60,8 @@ export interface HubMlPublication {
   status: string | null;
   thumbnail: string | null;
   variantCount: number;
+  /** Publicación de Full: stock propio, no se sincroniza con TN ni se edita desde el hub. */
+  full?: boolean;
 }
 
 export interface HubTnPublication {
@@ -97,6 +105,21 @@ export interface HubVariantRow {
   ml: HubMlVariant | null;
   tn: HubTnVariant | null;
   duplicate: boolean;
+  /** Publi Full de ML: tiene su propio stock y no se vincula con TN. */
+  full?: boolean;
+}
+
+/**
+ * Reserva de una publi Full en preparación (SKU `-FULL`, ML todavía no la tiene en Full): su stock
+ * propio, aparte del compartido entre la copia (publi normal) y Tienda Nube.
+ */
+export interface HubFullReserve {
+  sku: string;
+  fullSku: string;
+  name: string | null;
+  full: { itemId: string; variationId: string | null; stock: number };
+  normal: { itemId: string; variationId: string | null; stock: number } | null;
+  tn: { productId: number; variantId: number; stock: number } | null;
 }
 
 export interface HubProductDetail {
@@ -110,7 +133,80 @@ export interface HubProductDetail {
   variantCount: number;
   mlStock: number;
   tnStock: number;
+  hasFull?: boolean;
+  fullStock?: number;
   edit?: HubOpenEdit | null;
+  /** Reservas de las publis Full en preparación (vacío si no hay o si ML ya las tiene en Full). */
+  fullReserves?: HubFullReserve[];
+}
+
+/** "Pasar a Full": una variante de la publicación, con la reserva sugerida. */
+export interface FullPlanVariant {
+  itemId: string;
+  variationId: string | null;
+  name: string | null;
+  sku: string | null;
+  fullSku: string | null;
+  stock: number;
+  tnStock: number | null;
+  /** % de las ventas del SKU (30 días) que salieron por esta publicación; null sin ventas. */
+  share: number | null;
+  suggestedReserve: number;
+  why: string;
+  /** Motivo por el que no se puede mandar a Full (ej. "Sin SKU"). */
+  blocked: string | null;
+}
+
+export interface FullPlanPublication {
+  /** itemId, o `fam:<family_name>` para una ficha de User Products (un ítem por variante). */
+  id: string;
+  title: string;
+  format: 'legacy' | 'up' | 'simple';
+  soldQuantity: number;
+  itemIds: string[];
+  variants: FullPlanVariant[];
+}
+
+export interface FullPlan {
+  publications: FullPlanPublication[];
+  defaultId: string | null;
+  hasFull: boolean;
+}
+
+export interface FullSetupRequest {
+  publicationId: string;
+  variants: { itemId: string; variationId: string | null; full: boolean; reserve: number }[];
+  /** Precio de la publi Full por ítem de ML (opcional). */
+  prices?: { itemId: string; price: number }[];
+}
+
+/** Una línea de la comparación de precios: precio, lo que deja ML y la ganancia (neto − costo). */
+export interface FullPriceLine { price: number; net: number; profit: number | null }
+
+/** Precio sugerido para la publi Full de una variante (POST /hub-products/:key/full-quote). */
+export interface FullQuote {
+  itemId: string;
+  variationId: string | null;
+  sku: string;
+  unitCost: number | null;
+  marginPct: number | null;
+  units: number;
+  days: number;
+  estimatedDays: boolean;
+  dailySales: number;
+  size: FullSize;
+  extra: { storage: number; oldStock: number; pickup: number; total: number; avgDays: number };
+  current: FullPriceLine;
+  target: FullPriceLine | null;
+  keepProfit: FullPriceLine;
+  samePrice: FullPriceLine;
+  suggested: number;
+  oldStockWarning: boolean;
+  jumps: { kind: 'tier' | 'free_shipping'; at: number; text: string }[];
+}
+
+export interface FullQuoteRequest {
+  variants: { itemId: string; variationId: string | null; units: number; size?: FullSize; selfDelivery?: boolean }[];
 }
 
 /** Variante sin par en el otro canal, ofrecida en el picker de "Vincular". */
@@ -160,5 +256,30 @@ export class HubProductsService {
 
   link(body: LinkRequest): Promise<{ ok: boolean; sku: string; pendingMl: boolean }> {
     return lastValueFrom(this.http.post<{ ok: boolean; sku: string; pendingMl: boolean }>(`${this.api.baseUrl}/hub-products/link`, body));
+  }
+
+  /** "Pasar a Full": publicaciones y variantes que se pueden mandar, con la reserva sugerida. */
+  fullPlan(key: string): Promise<FullPlan> {
+    return lastValueFrom(this.http.get<FullPlan>(`${this.api.baseUrl}/hub-products/${encodeURIComponent(key)}/full-plan`));
+  }
+
+  /** Precio sugerido para la publi Full de cada variante (costos de Full + ganancia configurada). */
+  fullQuote(key: string, body: FullQuoteRequest): Promise<{ full: FullSettings; quotes: FullQuote[] }> {
+    return lastValueFrom(this.http.post<{ full: FullSettings; quotes: FullQuote[] }>(`${this.api.baseUrl}/hub-products/${encodeURIComponent(key)}/full-quote`, body));
+  }
+
+  /** "Pasar unidades": qty > 0 de la copia + TN a la reserva de la publi Full; qty < 0 al revés. */
+  moveFull(key: string, sku: string, qty: number): Promise<{ ok: boolean }> {
+    return lastValueFrom(this.http.post<{ ok: boolean }>(`${this.api.baseUrl}/hub-products/${encodeURIComponent(key)}/full/move`, { sku, qty }));
+  }
+
+  /** "Mandé unidades a Full" (día del retiro): la reserva queda en 0 y la diferencia va/sale de la copia + TN. */
+  sentFull(key: string, variants: { sku: string; units: number }[]): Promise<{ ok: boolean }> {
+    return lastValueFrom(this.http.post<{ ok: boolean }>(`${this.api.baseUrl}/hub-products/${encodeURIComponent(key)}/full/sent`, { variants }));
+  }
+
+  /** Encola el job "Pasar a Full"; el progreso se lee con `CatalogService.getPublishJob`. */
+  startFull(key: string, body: FullSetupRequest): Promise<{ jobId: string }> {
+    return lastValueFrom(this.http.post<{ jobId: string }>(`${this.api.baseUrl}/hub-products/${encodeURIComponent(key)}/full`, body));
   }
 }
