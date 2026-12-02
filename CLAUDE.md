@@ -1615,17 +1615,20 @@ Flex, una publi en Full solo tiene el stock del depósito de ML, así que la pub
 posiciona) pasa a Full con SKU `<SKU>-FULL` y una copia nueva con el SKU de siempre sigue vendiendo
 con drop_off, sincronizada con TN. Primer retiro de ML: 2026-12-11.
 
-**Fase 1 (guardas, 2026-12-01).** `lib/mlFull.js`: una publi es Full si su SKU termina en `-FULL`
-(exacto: `39000-CORAZONES` no) **o** ML la marca (`inventory_id` en el ítem/variación, o
-`shipping.logistic_type = fulfillment`; la foto guarda `full: true` solo cuando aplica, por egress).
-Antes del retiro ML no marca nada: hasta ahí manda el sufijo.
+**Fase 1 (guardas, 2026-12-01).** `lib/mlFull.js`: una publi es Full **solo si su SKU termina en
+`-FULL`** (exacto: `39000-CORAZONES` no). La marca de ML (`inventory_id` en el ítem/variación, o
+`shipping.logistic_type = fulfillment`; la foto guarda `full: true` solo cuando aplica, por egress)
+**sola no alcanza**: ML la pone apenas se elige la publi para una colecta, antes de que la mercadería
+salga, y desvinculaba publis que la usuaria todavía no había pasado (incidente 2026-12-02). Dentro de
+una publi `-FULL`, la marca de ML separa `preparando` (sin marca: es su reserva) de `en_full`
+(`mlItemIsInFull`: marca de ML + sufijo).
 - `store.js`: una fila Full nunca entra a `skuToMlItem` (una venta de TN descuenta la publi normal),
   sigue en el índice inverso y queda en `fullMlKeys` (`isFullMlItem`).
 - Venta de ML de una publi Full (`onMercadoLibreOrderPaid`): no toca TN, se registra el lado ML como
   "Venta ML Full". Cancelación (webhook + `planMlCancellationMirror`) y devolución
   (`insertPendingReturnsForOrder`): no tocan TN ni abren devolución pendiente.
-- Cola ML: `stock_ml`/`stock_ml_set` sobre una publi que ML ya tiene en Full falla con mensaje claro
-  (en preparación sí se escribe: es su reserva).
+- Cola ML: `stock_ml`/`stock_ml_set` sobre una publi `-FULL` que ML ya tiene en Full falla con mensaje
+  claro (en preparación sí se escribe: es su reserva; una con la marca de ML y el SKU de siempre, también).
 - Conflictos (`computeAnalysis`): las filas Full van aparte en `fullML`, no son "solo ML" ni duplicados.
   Alertas/Pedidos (`buildStockBySku`, sueltos de Pedidos) no cuentan su stock como propio.
 - Publicaciones: la publi Full va en el MISMO producto que la normal de su SKU base (excepción a

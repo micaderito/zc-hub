@@ -97,8 +97,8 @@ test('buildFullBySku + fullPreview: la publi -FULL toma el valor final del SKU b
     { itemId: 'MLA3', variationId: null, sku: '41000', price: 9000, full: true },
   ]);
   assert.deepEqual(map.get('39000'), { itemId: 'MLA1', variationId: '1', price: 12000 });
-  assert.equal(map.get('41000').itemId, 'MLA3', 'la marca de ML con el mismo SKU también cuenta');
-  assert.equal(map.size, 2);
+  assert.equal(map.has('41000'), false, 'la marca de ML sola (sin -FULL) no la hace Full');
+  assert.equal(map.size, 1);
 
   const fs = buildFullSettings({});
   const p = fullPreview(8000, map.get('39000'), settings, fs);

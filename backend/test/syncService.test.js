@@ -685,26 +685,37 @@ test('onMercadoLibreOrderPaid: venta de una publi Full (SKU -FULL) no toca TN y 
   assert.equal(dbState.attributions[0].delta, -2);
 });
 
-test('publi en la logística Full de ML con el SKU de siempre: su venta no toca TN y una venta de TN descuenta la otra publi', async () => {
-  // Caso de una publi que pasó a Full sin que nadie le cambiara el SKU: la marca de ML alcanza.
+test('publi que ML marca Full pero con el SKU de siempre (no se pasó a Full): sigue sincronizada con TN', async () => {
+  // ML le pone `inventory_id` apenas se la elige para una colecta, antes de que la mercadería salga.
+  // Sin el sufijo -FULL, para el hub es una publi normal.
   setResolutionFromAnalysis(
-    [
-      { sku: 'CREANDO', itemId: 'MLA1', variationId: null, full: true },
-      { sku: 'CREANDO', itemId: 'MLA2', variationId: null },
-    ],
+    [{ sku: 'CREANDO', itemId: 'MLA1', variationId: null, full: true }],
     [{ sku: 'CREANDO', productId: 1, variantId: 11 }]
   );
+  Object.assign(tokens.tiendanube, { access_token: 'tn-token', store_id: '777' });
+  const puts = [];
+  tnFetchState.responder = tnResponder(5, puts);
 
   const results = await syncService.onMercadoLibreOrderPaid(
     [{ item: { id: 'MLA1', title: 'Cuaderno' }, quantity: 1 }],
     '902',
     { id: '902', pack_id: '902' }
   );
-  assert.equal(results[0].full, true);
-  assert.deepEqual(dbState.auditLogs, []);
+  assert.equal(results[0].full, undefined);
+  assert.deepEqual(puts, [{ stock: 4 }], 'la venta descuenta en TN');
 
   const { getMlItemBySku, isFullMlItem } = await import('../src/store.js');
-  assert.deepEqual(getMlItemBySku('CREANDO'), { itemId: 'MLA2', variationId: undefined }, 'el destino de una venta de TN es la publi normal');
-  assert.equal(isFullMlItem('MLA1', null), true);
-  assert.equal(isFullMlItem('MLA2', null), false);
+  assert.deepEqual(getMlItemBySku('CREANDO'), { itemId: 'MLA1', variationId: undefined }, 'una venta de TN la descuenta');
+  assert.equal(isFullMlItem('MLA1', null), false);
+});
+
+test('espejo: cancelación de una publi que ML marca Full con el SKU de siempre sí toca TN', async () => {
+  setResolutionFromAnalysis([{ sku: 'LLUVIA', itemId: 'MLA1', full: true }], [{ sku: 'LLUVIA', productId: 10, variantId: 20 }]);
+  Object.assign(tokens.tiendanube, { access_token: 'tn-token', store_id: '777' });
+  mlState.items = { MLA1: { id: 'MLA1', available_quantity: 3, seller_sku: 'LLUVIA', inventory_id: 'INV1' } };
+  const puts = [];
+  tnFetchState.responder = tnResponder(2, puts);
+
+  const plan = await syncService.planMlCancellationMirror(cancelledItems, 'ml-tok');
+  assert.deepEqual(plan.items.map(i => i.sku), ['LLUVIA']);
 });

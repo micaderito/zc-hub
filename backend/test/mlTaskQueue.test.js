@@ -174,6 +174,35 @@ test('stock_ml: updateItemOrVariationStock devuelve false → failed', async () 
   assert.equal(dbState.statusUpdates[0].status, 'failed');
 });
 
+test('stock_ml: variación que ML marca Full pero con el SKU de siempre (no se pasó a Full) → se escribe', async () => {
+  mlState.item = { id: 'MLA1', available_quantity: 10, variations: [{ id: 111, available_quantity: 5, inventory_id: 'INV1', seller_sku: '39000-ROSAS' }] };
+  await mlTaskQueue.processTask({ id: 7, kind: 'stock_ml', itemId: 'MLA1', variationId: '111', targetQty: -1, attempts: 0 });
+  assert.equal(dbState.statusUpdates[0].status, 'done');
+});
+
+test('stock_ml: variación -FULL que ML ya tiene en Full → falla sin escribir', async () => {
+  mlState.item = { id: 'MLA1', available_quantity: 10, variations: [{ id: 111, available_quantity: 5, inventory_id: 'INV1', seller_sku: '39000-ROSAS-FULL' }] };
+  await mlTaskQueue.processTask({ id: 8, kind: 'stock_ml', itemId: 'MLA1', variationId: '111', targetQty: -1, attempts: 0 });
+  assert.equal(dbState.statusUpdates[0].status, 'failed');
+  assert.match(dbState.statusUpdates[0].err, /está en Full/);
+});
+
+test('stock_ml_set: fila que ML marca Full con el SKU de siempre → se escribe', async () => {
+  patchState.mlSnapshotRow = { stock: 3, price: null, sku: '39000-ROSAS', full: true };
+  await mlTaskQueue.processTask({ id: 9, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 2, attempts: 0 });
+  assert.equal(dbState.statusUpdates[0].status, 'done');
+});
+
+test('stock_ml_set: fila -FULL ya en Full → falla; en preparación (sin marca de ML) se escribe', async () => {
+  patchState.mlSnapshotRow = { stock: 3, price: null, sku: '39000-FULL', full: true };
+  await mlTaskQueue.processTask({ id: 10, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 2, attempts: 0 });
+  assert.equal(dbState.statusUpdates[0].status, 'failed');
+  dbState.statusUpdates = [];
+  patchState.mlSnapshotRow = { stock: 3, price: null, sku: '39000-FULL' };
+  await mlTaskQueue.processTask({ id: 11, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 2, attempts: 0 });
+  assert.equal(dbState.statusUpdates[0].status, 'done');
+});
+
 // ─── processTask: stock_ml_set ─────────────────────────────────────────────
 
 test('stock_ml_set: fija el valor absoluto (no depende del stock previo) → done y parcha el snapshot', async () => {
