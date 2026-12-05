@@ -1758,6 +1758,29 @@ ventas reprocesa una orden de los últimos 30 días, así que una venta reciente
 viejo en el informe de Ventas. No afecta stock ni nada de lo de arriba. La caché de la foto de Precios
 (15 s) no se invalida: el renombre se ve ahí en la próxima lectura.
 
+### Crawl del catálogo: `/items/bulk` y nunca perder una publicación por una falla
+
+Incidente 2026-12-05: Vincular SKUs mostraba ~180 variantes "Solo en TN" que sí tenían par, y cada
+Actualizar cambiaba el número. ML deprecó el multiget `/items?ids=` (migración pedida para octubre
+2026, doc "Ítems y Búsquedas" → "Migración de consultas múltiples") y desde el 2026-11-30 contesta
+**403 a tandas enteras, al azar**. El crawl completo (`fetchRawRows`, cada 6 h solo o con
+Actualizar) trataba una tanda fallida como vacía y guardaba la foto así: lo que faltaba de ML quedaba
+sin par, y la resolución SKU → ítem que usa la sincronización tampoco lo tenía.
+
+- **`/items/bulk?ids=`** (máx. 20): `code` → `status_code`, `id` en la raíz de cada elemento, y los
+  campos de `attributes` con prefijo `body.` (`getItems` lo agrega solo). Lo usan el crawl y
+  `ml.getItems` (fotos de Despachos).
+- **Reintento en tandas**: lo que no llegó (tanda no-ok, timeout, ítem con status ≠ 200/404) se pide
+  de nuevo en tandas de 20, de a una por vez, hasta 2 pasadas con espera creciente. Un 404 es un ítem
+  borrado, no una falla.
+- **`mergeIncompleteCrawl`** (`crawlAndStore`): lo que siga fallando conserva sus filas de la foto
+  anterior; un ítem que ML ya no lista en el scan sí sale. Si el scan se corta o TN no contesta, ese
+  canal queda entero como estaba. La foto guarda `mlStaleItems`/`tnStale` y Vincular SKUs lo avisa.
+- **Red en la venta** (`ensureSkuResolved` → `findMlItemForSku`, `syncService.js`): si una venta de
+  TN no encuentra el SKU en la foto, se busca en ML por `seller_sku`, se mete en la foto
+  (`refreshMlItemInSnapshot`) y se descuenta. Una venta nunca depende de que la foto esté completa.
+- Los logs de una tanda fallida traen el cuerpo de la respuesta (`[ML] multiget failed: 403 …`).
+
 ### Tests
 `backend/test/mercadolibre.test.js` cubre `updateItemOrVariationPrice` y
 `updateItemOrVariationStock` (con variación, sin variación, ítem sin variaciones, y error de

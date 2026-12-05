@@ -230,15 +230,16 @@ export async function getItemOrStatus(accessToken, itemId) {
 const MULTIGET_MAX_IDS = 20;
 
 /**
- * Multiget de ítems: GET /items?ids=ID1,ID2,...&attributes=...
+ * Multiget de ítems: GET /items/bulk?ids=ID1,ID2,...&attributes=body.…
  * Trae hasta 20 ítems por request (los pedimos en tandas), en vez de un GET por ítem.
- * ML responde un array "verb format": [{ code, body }, ...]; devolvemos solo los body
- * de las entradas con code 200. `attributes` (opcional) limita los campos a traer.
  *
- * Nota: ML documenta `include_attributes=all` solo en el GET de un ítem. Acá pedimos
- * `variations` como campo del ítem; trae el array con su `seller_sku`. Si en producción
- * se observa que el multiget no devuelve `variations`, hay que volver a getItem para
- * los ítems con variantes (ver propuesta).
+ * ML deprecó el multiget viejo (`/items?ids=`, migración pedida para octubre 2026; desde el
+ * 2026-11-30 contesta 403 a tandas enteras, al azar). El reemplazo, `/items/bulk`, cambia tres
+ * cosas (doc "Ítems y Búsquedas" → "Migración de consultas múltiples"): `code` pasa a llamarse
+ * `status_code`, cada elemento trae `id` en la raíz, y los campos de `attributes` llevan el
+ * prefijo `body.` (`body.id,body.price`). Se acepta `code` también por si una respuesta lo trae.
+ *
+ * `attributes` (opcional) se pasa SIN prefijo (`id,pictures`): se lo agrega acá.
  */
 export async function getItems(accessToken, ids, attributes) {
   const all = (ids || []).map((x) => String(x)).filter(Boolean);
@@ -246,20 +247,38 @@ export async function getItems(accessToken, ids, attributes) {
   for (let i = 0; i < all.length; i += MULTIGET_MAX_IDS) {
     const chunk = all.slice(i, i + MULTIGET_MAX_IDS);
     const params = new URLSearchParams({ ids: chunk.join(',') });
-    if (attributes) params.set('attributes', attributes);
+    if (attributes) params.set('attributes', bulkAttributes(attributes));
     const res = await fetchWith429Retry(
-      `${BASE}/items?${params.toString()}`,
+      `${BASE}/items/bulk?${params.toString()}`,
       { headers: { Authorization: `Bearer ${accessToken}` } },
       'getItems'
     );
     if (!res.ok) {
-      console.warn('[ML] getItems falló:', res.status, chunk.length, 'ids');
+      const body = await res.text().catch(() => '');
+      console.warn('[ML] getItems falló:', res.status, chunk.length, 'ids', body.slice(0, 300));
       continue;
     }
-    const arr = await res.json();
-    for (const entry of Array.isArray(arr) ? arr : []) {
-      if (entry?.code === 200 && entry.body) out.push(entry.body);
-    }
+    out.push(...bulkItemBodies(await res.json().catch(() => null)));
+  }
+  return out;
+}
+
+/** `id,price` → `body.id,body.price` (formato de `attributes` en `/items/bulk`). */
+export function bulkAttributes(attributes) {
+  return String(attributes)
+    .split(',')
+    .map((a) => a.trim())
+    .filter(Boolean)
+    .map((a) => (a.startsWith('body.') ? a : `body.${a}`))
+    .join(',');
+}
+
+/** Cuerpos OK de una respuesta de `/items/bulk` (`status_code`, o `code` del formato viejo). */
+export function bulkItemBodies(arr) {
+  const out = [];
+  for (const entry of Array.isArray(arr) ? arr : []) {
+    const status = entry?.status_code ?? entry?.code;
+    if (status === 200 && entry.body) out.push(entry.body);
   }
   return out;
 }
