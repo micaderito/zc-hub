@@ -840,6 +840,11 @@ ni de una tabla: son pocos pedidos por día y lo que importa es el estado de aho
   el SLA vencido aparecía "Atrasado" algo que ya se había entregado). Lo entregado **hoy** (hora AR)
   va a la sección plegada "Ya despachados" (`bucket: 'dispatched'`); lo de días anteriores no se
   muestra. La hora sale de `substatus_history` y si no de `status_history.date_shipped`.
+  **`authorized_by_carrier`** (2026-12-05): la doc de ML lo da como "El vendedor despachó tu paquete"
+  y no estaba en la lista: ventas ya entregadas salían "Atrasado" (en ML no) hasta que pasaban a
+  `shipped` horas después. Se sumó junto a `in_transit`/`in_warehouse`/`waiting_for_last_mile_authorization`.
+  Y "Atrasado" ahora exige un substatus conocido de "sigue con la vendedora" (`ML_AT_SELLER_SUBSTATUSES`,
+  lista de la doc): uno desconocido vencido va a Hoy sin alarma y loguea `[Despachos] … substatus desconocido`.
   "Atrasado" = venció **y** no se despachó. El chip de logística ("Llevar al punto") no se muestra
   para drop_off/xd_drop_off: es lo de siempre.
 - **Fotos**: `getItems` multiget → `pictures[].secure_url` de la variación (por `picture_ids`, en su
