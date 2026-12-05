@@ -7,7 +7,7 @@ import { filter, map } from 'rxjs/operators';
 import { injectQuery } from '@tanstack/angular-query-experimental';
 import { SessionService } from '../core/services/session.service';
 import { ThemeService } from '../core/services/theme.service';
-import { AlertsService, ALERTS_NOTIFICATIONS_QUERY_KEY, StockNotification } from '../core/services/alerts.service';
+import { AlertsService, ALERTS_NOTIFICATIONS_QUERY_KEY, ApiIssue, StockNotification } from '../core/services/alerts.service';
 import { CanWriteDirective } from '../shared/directives/can-write.directive';
 import { AppVersionComponent } from '../shared/components/app-version/app-version.component';
 
@@ -265,6 +265,10 @@ export class LayoutComponent {
   }));
 
   readonly unreadCount = computed(() => this.notificationsQuery.data()?.unreadCount ?? 0);
+  /** Endpoints de ML/TN que vienen rechazando requests: casi siempre un cambio de la API (incidente 2026-12-05). */
+  readonly apiIssues = computed<ApiIssue[]>(() => this.notificationsQuery.data()?.apiIssues ?? []);
+  /** La campanita cuenta los avisos de stock sin leer más los problemas de las APIs. */
+  readonly bellCount = computed(() => this.unreadCount() + this.apiIssues().length);
   readonly drawerNotifications = computed<StockNotification[]>(() => this.notificationsQuery.data()?.notifications ?? []);
 
   toggleDrawer(): void {
