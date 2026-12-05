@@ -35,6 +35,18 @@
         La sesión de Mercado Libre venció. <a routerLink="/conexiones">Reconectá desde Conexiones</a> para ver los ítems.
       </div>
     }
+    @if (analysis.mlStaleItems) {
+      <div class="alert warn stale-alert">
+        <i class="ti ti-cloud-off" aria-hidden="true"></i>
+        Mercado Libre no devolvió {{ analysis.mlStaleItems }} publicacion{{ analysis.mlStaleItems === 1 ? '' : 'es' }} en la última lectura: se muestran con sus datos anteriores y la sincronización las sigue usando.
+      </div>
+    }
+    @if (analysis.tnStale) {
+      <div class="alert warn stale-alert">
+        <i class="ti ti-cloud-off" aria-hidden="true"></i>
+        Tienda Nube no contestó en la última lectura: se muestran sus datos anteriores.
+      </div>
+    }
 
     @if (phone()) {
       <zc-conflicts-phone

@@ -223,6 +223,18 @@ describe('ConflictsComponent', () => {
       expect(el.textContent).toContain('sesión de Mercado Libre venció');
     });
 
+    it('avisa cuando ML no devolvió publicaciones en la última lectura', async () => {
+      conflictsSpy.getAnalysisPromise.and.returnValue(Promise.resolve(createAnalysis({ mlStaleItems: 3 })));
+      await init();
+      expect(fixture.nativeElement.textContent).toContain('Mercado Libre no devolvió 3 publicaciones');
+    });
+
+    it('sin publicaciones pendientes no muestra el aviso', async () => {
+      conflictsSpy.getAnalysisPromise.and.returnValue(Promise.resolve(createAnalysis()));
+      await init();
+      expect(fixture.nativeElement.textContent).not.toContain('no devolvió');
+    });
+
     it('refreshAnalysis debería forzar un refresh del análisis', async () => {
       conflictsSpy.getAnalysisPromise.and.returnValue(Promise.resolve(createAnalysis()));
       await init();

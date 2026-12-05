@@ -246,19 +246,32 @@ test('getItem: devuelve null si la respuesta no es ok', async () => {
   assert.equal(item, null);
 });
 
-test('getItems: multiget en tandas y filtra por code 200, descarta catalog_listing si hay originales', async () => {
+test('getItems: usa /items/bulk (el multiget viejo está deprecado) y filtra por status_code 200', async () => {
   state.responder = (url) => {
-    assert.match(url, /\/items\?ids=/);
+    assert.match(url, /\/items\/bulk\?ids=/);
     return makeRes({
       json: [
-        { code: 200, body: { id: 'MLA1', catalog_listing: false } },
-        { code: 200, body: { id: 'MLA2', catalog_listing: true } },
-        { code: 404, body: null },
+        { id: 'MLA1', status_code: 200, body: { id: 'MLA1', catalog_listing: false } },
+        { id: 'MLA2', status_code: 200, body: { id: 'MLA2', catalog_listing: true } },
+        { id: 'MLA3', status_code: 404, body: null },
       ],
     });
   };
   const items = await ml.getItems(TOKEN, ['MLA1', 'MLA2', 'MLA3']);
   assert.equal(items.length, 2);
+});
+
+test('getItems: los campos de attributes van con el prefijo body. de /items/bulk', async () => {
+  let seen = null;
+  state.responder = (url) => { seen = new URL(url); return makeRes({ json: [] }); };
+  await ml.getItems(TOKEN, ['MLA1'], 'id,pictures,variations');
+  assert.equal(seen.searchParams.get('attributes'), 'body.id,body.pictures,body.variations');
+});
+
+test('getItems: acepta también el formato viejo con code', async () => {
+  state.responder = () => makeRes({ json: [{ code: 200, body: { id: 'MLA1' } }] });
+  const items = await ml.getItems(TOKEN, ['MLA1']);
+  assert.equal(items.length, 1);
 });
 
 test('getItems: array vacío no dispara ningún request', async () => {
