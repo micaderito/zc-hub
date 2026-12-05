@@ -22,6 +22,7 @@ import {
 } from '../db.js';
 import { buildSkuPackIndex } from '../lib/packIndex.js';
 import { isFullRow, fullBaseSku } from '../lib/mlFull.js';
+import { getApiIssues } from '../lib/apiHealth.js';
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -216,7 +217,9 @@ export async function getNotificationsInbox({ unreadOnly = false, limit = 50, of
     countUnreadNotifications(),
     enrich ? getAnalysisSnapshot() : null,
   ]);
-  if (!enrich) return { notifications: rows, total, unreadCount };
+  // Problemas de las APIs de ML/TN (en memoria, sin costo): van con la campanita, que ya se sondea.
+  const apiIssues = getApiIssues();
+  if (!enrich) return { notifications: rows, total, unreadCount, apiIssues };
   const stockBySku = buildStockBySku(snap?.data);
   const thumbBySku = buildThumbBySku(snap?.data);
   const notifications = rows.map((n) => {
@@ -229,7 +232,7 @@ export async function getNotificationsInbox({ unreadOnly = false, limit = 50, of
       stockNow: effectiveStock(entry),
     };
   });
-  return { notifications, total, unreadCount };
+  return { notifications, total, unreadCount, apiIssues };
 }
 
 /**

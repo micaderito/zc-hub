@@ -51,10 +51,25 @@ export interface StockNotification {
   stockNow?: number | null;
 }
 
+/** Un endpoint de ML/TN que viene rechazando requests (403/410/Deprecation): suele ser un cambio de la API. */
+export interface ApiIssue {
+  channel: 'ml' | 'tn';
+  method: string;
+  endpoint: string;
+  status: number;
+  recentHits: number;
+  firstAt: string;
+  lastAt: string;
+  sample: string | null;
+  deprecation: string | null;
+}
+
 export interface NotificationsInbox {
   notifications: StockNotification[];
   total: number;
   unreadCount: number;
+  /** Problemas activos de las APIs de ML/TN (ver backend lib/apiHealth.js). */
+  apiIssues?: ApiIssue[];
 }
 
 /** Producto matcheado (ML+TN) sin regla de alerta todavía, para la pestaña "Sin alertas". */

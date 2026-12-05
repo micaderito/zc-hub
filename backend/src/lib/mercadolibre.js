@@ -1,5 +1,6 @@
 import fetch from 'node-fetch';
 import { mlSchedule, pauseMlFor, recordMl429, recordMlOk, recordMlRequest } from './mlLimiter.js';
+import { recordApiResponse } from './apiHealth.js';
 
 const BASE = 'https://api.mercadolibre.com';
 
@@ -75,6 +76,7 @@ export async function fetchWith429Retry(url, options = {}, context = '') {
     res = await mlSchedule(() => mlFetch(url, options));
   }
   if (res.status !== 429) recordMlOk();
+  recordApiResponse('ml', url, options.method, res);
   return res;
 }
 

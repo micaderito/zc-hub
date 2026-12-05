@@ -1,5 +1,6 @@
 import fetch from 'node-fetch';
 import { tnSchedule, pauseTnFor, sleep } from './tnLimiter.js';
+import { recordApiResponse } from './apiHealth.js';
 
 function getBaseUrl(storeId) {
   return `https://api.tiendanube.com/v1/${storeId}`;
@@ -53,6 +54,7 @@ export async function fetchTn(url, options = {}, { retries = MAX_429_RETRIES, ti
     await delay(wait);
     res = await tnSchedule(doFetch);
   }
+  recordApiResponse('tn', url, options.method, res);
   return res;
 }
 

@@ -1780,6 +1780,17 @@ sin par, y la resolución SKU → ítem que usa la sincronización tampoco lo te
   TN no encuentra el SKU en la foto, se busca en ML por `seller_sku`, se mete en la foto
   (`refreshMlItemInSnapshot`) y se descuenta. Una venta nunca depende de que la foto esté completa.
 - Los logs de una tanda fallida traen el cuerpo de la respuesta (`[ML] multiget failed: 403 …`).
+### Campanita: aviso cuando ML o TN empiezan a rechazar un endpoint
+
+El 403 del multiget estuvo en los logs desde el 2026-11-30 y nadie lo vio hasta que se rompió el
+catálogo (ver arriba). `lib/apiHealth.js` cuenta, en memoria (sin egress), las respuestas que suelen
+ser "la API cambió": **403, 410 y cualquier respuesta con `Deprecation`/`Sunset`**, por canal +
+método + endpoint normalizado (`/items/:id`). No cuentan 401 (sesión, tiene su aviso), 404 ni 429.
+Con `MIN_HITS` (5) en una hora el endpoint queda como problema activo hasta 24 h sin rechazos.
+Lo registran `fetchWith429Retry` (ML) y `fetchTn` (TN); viaja como `apiIssues` en
+`GET /alerts/notifications` (la campanita ya la sondea cada minuto: cero requests nuevos) y el cajón
+lo muestra arriba de todo, con una muestra del cuerpo, y lo suma al número de la campanita. Un deploy
+lo vacía; un endpoint que de verdad cambió vuelve a juntar rechazos enseguida.
 
 ### Tests
 `backend/test/mercadolibre.test.js` cubre `updateItemOrVariationPrice` y
