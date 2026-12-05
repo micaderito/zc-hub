@@ -51,7 +51,30 @@ export function logisticTypeOf(shipment) {
  * sigue `ready_to_ship` mientras el paquete está en el punto, hasta que el correo lo levanta y pasa a
  * `shipped`. ML ya lo muestra como "En camino · Despachaste el paquete".
  */
-const ML_HANDED_OVER_SUBSTATUSES = new Set(['dropped_off', 'in_hub', 'picked_up']);
+const ML_HANDED_OVER_SUBSTATUSES = new Set([
+  'dropped_off', 'in_hub', 'picked_up',
+  // La doc de ML (Envíos → tracking) da "El vendedor despachó tu paquete" para `picked_up` y
+  // `authorized_by_carrier`. Hasta 2026-12-05 este último no estaba y esas ventas salían "Atrasado"
+  // con el horario vencido hasta que el correo las pasaba a `shipped`, horas después.
+  'authorized_by_carrier', 'in_transit', 'in_warehouse', 'waiting_for_last_mile_authorization',
+]);
+/**
+ * Substatus de `ready_to_ship` en los que el paquete sigue en manos de la vendedora (lista de la
+ * doc de ML). Solo con uno de estos (o sin substatus) un envío vencido se muestra "Atrasado": un
+ * substatus que no conocemos puede ser "ya lo entregaste", y marcarlo atrasado es una falsa alarma
+ * (lo sigue mostrando en Hoy, y se loguea para sumarlo acá o a los de arriba).
+ */
+const ML_AT_SELLER_SUBSTATUSES = new Set([
+  '', 'ready_to_print', 'invoice_pending', 'printed', 'in_pickup_list', 'ready_for_pkl_creation',
+  'ready_for_pickup', 'ready_for_dropoff', 'stale', 'delayed', 'ready_to_pack', 'measures_ready',
+  'waiting_for_carrier_authorization', 'on_hold', 'packed', 'on_route_to_pickup', 'picking_up',
+  'shipping_order_initialized', 'looking_for_driver', 'in_packing_list', 'buffered',
+]);
+
+/** ¿El substatus dice que el paquete sigue con la vendedora? (los desconocidos: no se sabe). */
+export function isKnownAtSellerSubstatus(substatus) {
+  return ML_AT_SELLER_SUBSTATUSES.has(String(substatus ?? '').toLowerCase());
+}
 /**
  * Con drop_off, cuando el punto escanea el paquete ML lo pasa a `in_packing_list` ("Despachaste el
  * paquete" en el panel). Confirmado con los logs de la cuenta (2026-10-10). En Colecta
@@ -337,6 +360,10 @@ export function buildMlPackages(orders, { shipments, slas, items, notes = new Ma
       bufferedUntil: dl.bufferedUntil ? dl.bufferedUntil.toISOString() : null,
     };
     pkg.bucket = bucketFor(dl, now);
+    if (pkg.bucket === 'overdue' && !isKnownAtSellerSubstatus(shipment?.substatus)) {
+      console.warn(`[Despachos] envío ${shipmentId} vencido con substatus desconocido "${shipment?.substatus}" (${logisticTypeOf(shipment)}): no se marca atrasado`);
+      pkg.bucket = 'today';
+    }
     pending.push(pkg);
   }
   return { pending, cancelled };

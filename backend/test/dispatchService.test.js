@@ -612,3 +612,35 @@ test('fotos: con todas las fotos la caché dura el minuto de siempre', async () 
   await svc.getDispatchList({ now: new Date(NOW.getTime() + 30_000) });
   assert.deepEqual(state.calls.getShipment, []);
 });
+
+test('authorized_by_carrier / in_transit = ya despachado (no "Atrasado" con el horario vencido)', async () => {
+  state.orders = [mlOrder(1, { shipId: 501 }), mlOrder(2, { shipId: 502 })];
+  state.shipments = {
+    501: { ...shipment(501, { substatus: 'authorized_by_carrier', logistic: 'xd_drop_off' }), substatus_history: [{ substatus: 'authorized_by_carrier', date: '2026-10-09T08:30:00.000-03:00' }] },
+    502: shipment(502, { substatus: 'in_transit' }),
+  };
+  state.slas = {
+    501: { status: 'delayed', expected_date: '2026-10-08T16:00:00.000-03:00' },
+    502: { status: 'delayed', expected_date: '2026-10-08T16:00:00.000-03:00' },
+  };
+  const r = await svc.getDispatchList({ now: NOW });
+  assert.deepEqual(r.packages.map((p) => [p.saleId, p.bucket]).sort(), [['1', 'dispatched'], ['2', 'dispatched']]);
+  assert.equal(svc.isPendingShipment(shipment(1, { substatus: 'authorized_by_carrier' })), false);
+});
+
+test('vencido con un substatus que no conocemos: se muestra en Hoy, no como atrasado', async () => {
+  state.orders = [mlOrder(1, { shipId: 501 }), mlOrder(2, { shipId: 502 })];
+  state.shipments = {
+    501: shipment(501, { substatus: 'algo_nuevo_de_ml' }),
+    502: shipment(502, { substatus: 'printed' }),
+  };
+  state.slas = {
+    501: { status: 'delayed', expected_date: '2026-10-08T16:00:00.000-03:00' },
+    502: { status: 'delayed', expected_date: '2026-10-08T16:00:00.000-03:00' },
+  };
+  const r = await svc.getDispatchList({ now: NOW });
+  const bySale = Object.fromEntries(r.packages.map((p) => [p.saleId, p]));
+  assert.equal(bySale['1'].bucket, 'today');
+  assert.notEqual(bySale['1'].state.label, 'Atrasado');
+  assert.equal(bySale['2'].bucket, 'overdue', 'con la etiqueta impresa y vencido sí es atrasado');
+});
