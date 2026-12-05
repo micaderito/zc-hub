@@ -7,6 +7,7 @@ import { provideTanStackQuery, QueryClient } from '@tanstack/angular-query-exper
 import { LayoutComponent } from './layout.component';
 import { SessionService, SessionUser } from '../core/services/session.service';
 import { ThemeService } from '../core/services/theme.service';
+import { AlertsService } from '../core/services/alerts.service';
 
 describe('LayoutComponent', () => {
   let sessionSpy: {
@@ -299,5 +300,35 @@ describe('LayoutComponent', () => {
 
       expect(component.passwordError()).toBe('La contraseña actual no es correcta');
     });
+  });
+
+  it('la campanita suma los problemas de las APIs y el cajón los muestra arriba', async () => {
+    fakeMedia(false);
+    setup();
+    TestBed.overrideProvider(AlertsService, {
+      useValue: {
+        getNotificationsPromise: () => Promise.resolve({
+          notifications: [],
+          total: 0,
+          unreadCount: 2,
+          apiIssues: [{ channel: 'ml', method: 'GET', endpoint: '/items', status: 403, recentHits: 11, firstAt: '2026-12-05T12:53:00Z', lastAt: '2026-12-05T21:02:00Z', sample: '{"blocked_by":"PolicyAgent"}', deprecation: null }],
+        }),
+        markNotificationsRead: () => Promise.resolve(),
+      },
+    });
+    const fixture = TestBed.createComponent(LayoutComponent);
+    const c = fixture.componentInstance;
+    for (let i = 0; i < 50 && c.bellCount() !== 3; i++) {
+      fixture.detectChanges();
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(c.bellCount()).toBe(3);
+    c.toggleDrawer();
+    fixture.detectChanges();
+    const text: string = fixture.nativeElement.textContent;
+    expect(text).toContain('Mercado Libre está rechazando');
+    expect(text).toContain('GET /items');
+    expect(text).toContain('PolicyAgent');
+    expect(text).not.toContain('No hay notificaciones todavía');
   });
 });
