@@ -62,7 +62,7 @@ const tnFetchState = { responder: null };
  * mercadolibre.js de forma estática: para cuando corre mock.module('node-fetch'), ese módulo ya
  * quedó instanciado con el fetch real — y los tests terminarían pegándole a la API de verdad.
  */
-const mlState = { items: {} };
+const mlState = { items: {}, bySku: {}, skuSearches: [] };
 
 let syncService;
 before(async () => {
@@ -103,7 +103,7 @@ before(async () => {
       patchTnStock: async () => {},
       patchTnPrice: async () => {},
       readTnSnapshotRow: async () => null,
-      refreshMlItemInSnapshot: async (...a) => { snapshotState.mlRefreshes.push(a); return { ok: snapshotState.mlRefreshOk }; },
+      refreshMlItemInSnapshot: async (...a) => { snapshotState.mlRefreshes.push(a); snapshotState.onMlRefresh?.(...a); return { ok: snapshotState.mlRefreshOk }; },
       refreshTnProductInSnapshot: async (...a) => { snapshotState.tnRefreshes.push(a); return { ok: snapshotState.tnRefreshOk }; },
     },
   });
@@ -111,6 +111,7 @@ before(async () => {
     exports: {
       getItem: async (_token, itemId) => mlState.items[itemId] ?? null,
       extractSkuFromItem: (item) => item?.seller_sku ?? null,
+      findItemIdsBySellerSku: async (_token, _seller, sku) => { mlState.skuSearches.push(sku); return mlState.bySku[sku] ?? []; },
     },
   });
   mock.module('node-fetch', { exports: { default: (url, opts) => Promise.resolve(tnFetchState.responder(url, opts)) } });
@@ -140,6 +141,9 @@ beforeEach(() => {
   Object.assign(tokens.tiendanube, { access_token: null, store_id: null });
   tnFetchState.responder = null;
   mlState.items = {};
+  mlState.bySku = {};
+  mlState.skuSearches = [];
+  snapshotState.onMlRefresh = null;
 });
 
 // ─── ensureSkuResolved (fallback cuando el mapeo en memoria está vacío) ───────
@@ -167,6 +171,27 @@ test('deductStockMercadoLibre: mapeo vacío y el SKU tampoco está en el anális
   const out = await syncService.deductStockMercadoLibre('NO-EXISTE', 2);
   assert.equal(out.ok, false);
   assert.equal(dbState.enqueuedTasks.length, 0);
+});
+
+test('deductStockMercadoLibre: el SKU falta en la foto → se busca en ML por SKU, se mete en la foto y descuenta', async () => {
+  // Incidente 2026-12-05: un crawl al que ML no le contestó todo dejó la foto sin el ítem.
+  Object.assign(tokens.mercadolibre, { access_token: 'ml-tok', user_id: 999, expires_at: Date.now() + 3_600_000 });
+  mlState.bySku.CREANDO = ['MLA7'];
+  snapshotState.onMlRefresh = (_token, itemId) => {
+    analysisState.mappings = [{ sku: 'CREANDO', mercadolibre: { itemId, variationId: '5' }, tiendanube: { productId: 1, variantId: 2 } }];
+  };
+  const out = await syncService.deductStockMercadoLibre('CREANDO', 1);
+  assert.equal(out.ok, true);
+  assert.deepEqual(mlState.skuSearches, ['CREANDO']);
+  assert.equal(snapshotState.mlRefreshes[0][1], 'MLA7');
+  assert.equal(dbState.enqueuedTasks[0].itemId, 'MLA7');
+});
+
+test('deductStockMercadoLibre: si el SKU ya está en la foto no le pregunta a ML', async () => {
+  Object.assign(tokens.mercadolibre, { access_token: 'ml-tok', user_id: 999, expires_at: Date.now() + 3_600_000 });
+  setResolutionFromAnalysis([{ sku: 'CREANDO', itemId: 'MLA1', variationId: '111' }], []);
+  await syncService.deductStockMercadoLibre('CREANDO', 1);
+  assert.deepEqual(mlState.skuSearches, []);
 });
 
 test('deductStockTiendaNube: mapeo vacío pero resoluble vía análisis → refresca y descuenta en TN', async () => {

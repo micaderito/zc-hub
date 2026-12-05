@@ -13,7 +13,8 @@
  *   parameter to the query URL" → así cada variación trae .attributes con SELLER_SKU. Una sola llamada.
  * - Alternativa ?attributes=variations devuelve variaciones pero sin attributes (no sirve para SKU).
  * - GET /items/{id}/variations devuelve solo variaciones, sin attributes por defecto.
- * - Multiget: GET /items?ids=ID1,ID2 (máx 20); respuesta = [{ code, body }, ...].
+ * - Multiget: GET /items/bulk?ids=ID1,ID2 (máx 20); respuesta = [{ id, status_code, body }, ...].
+ *   El viejo /items?ids= está deprecado y desde el 2026-11-30 contesta 403 a tandas enteras.
  */
 
 import { tokens, getMlToken, tryRefreshMlToken, setMlTokenKnownInvalid, setTnTokenKnownInvalid } from '../store.js';
@@ -226,6 +227,11 @@ function groupBySku(rows, key = 'sku') {
 /** Antigüedad a partir de la cual se dispara un reconcile en background (no bloquea la lectura). */
 const SNAPSHOT_STALE_MS = 6 * 60 * 60 * 1000; // 6 h
 
+/** Pasadas extra del multiget para las tandas/ítems que ML no devolvió, con espera creciente. */
+const MULTIGET_RETRY_PASSES = 2;
+let MULTIGET_RETRY_DELAY_MS = 2000;
+const sleep = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
+
 /** Snapshot en memoria para cuando no hay Postgres (dev). Con DB, la fuente es sync_settings. */
 let memSnapshot = null; // { at, data: { mlRows, tnRows, mlConnected, tnConnected, mlAuthError } }
 
@@ -290,9 +296,46 @@ let crawlInFlight = null;
 function crawlAndStore() {
   if (crawlInFlight) return crawlInFlight;
   crawlInFlight = fetchRawRows()
-    .then(async (rows) => { await withSnapshotLock(() => storeSnapshot(rows, 'crawl')); return rows; })
+    .then((raw) => withSnapshotLock(async () => {
+      const prev = await loadSnapshot();
+      const rows = mergeIncompleteCrawl(raw, prev?.data ?? null);
+      await storeSnapshot(rows, 'crawl');
+      return rows;
+    }))
     .finally(() => { crawlInFlight = null; });
   return crawlInFlight;
+}
+
+/**
+ * Un crawl al que ML o TN no le contestaron todo NO pisa lo que ya se sabía (incidente
+ * 2026-12-05: ML contestó 403 a la mitad de las tandas del multiget y la foto quedó con 259 de
+ * ~440 filas → 180 variantes "solo en TN" y la sincronización de stock sin saber dónde descontar).
+ * - Ítems de ML que no se pudieron leer (`mlFailedIds`): conservan sus filas de la foto anterior.
+ *   Los que ML ya no lista en el scan sí salen (se borraron de verdad).
+ * - Scan de ML cortado (`mlScanIncomplete`) o TN caído (`tnFailed`): ese canal entero queda como estaba.
+ * `mlStaleItems` (solo si hay alguno, por egress) es cuántos ítems quedaron con datos viejos o sin
+ * datos: lo muestra la UI.
+ */
+export function mergeIncompleteCrawl(raw, prevData) {
+  const { mlFailedIds = [], mlScanIncomplete = false, tnFailed = false, ...rows } = raw;
+  const prevMl = prevData?.mlRows || [];
+  if (mlScanIncomplete) {
+    if (prevData?.mlRows) rows.mlRows = prevMl;
+    if (prevData?.mlStaleItems) rows.mlStaleItems = prevData.mlStaleItems;
+    console.warn(`[ML] el listado de publicaciones se cortó: se conservan las ${prevMl.length} filas de ML de la foto anterior.`);
+  } else if (mlFailedIds.length) {
+    const failed = new Set(mlFailedIds.map(String));
+    const kept = prevMl.filter((r) => failed.has(String(r.itemId)));
+    rows.mlRows = [...rows.mlRows, ...kept];
+    rows.mlStaleItems = failed.size;
+    console.warn(`[ML] ${failed.size} publicaciones no se pudieron leer: se conservan sus ${kept.length} filas de la foto anterior.`);
+  }
+  if (tnFailed && prevData?.tnRows) {
+    rows.tnRows = prevData.tnRows;
+    rows.tnStale = true;
+    console.warn('[TN] no se pudo leer el catálogo: se conservan las filas de TN de la foto anterior.');
+  }
+  return rows;
 }
 
 /**
@@ -350,6 +393,11 @@ export async function invalidateSnapshot() {
 }
 
 /** Solo para tests: limpia el snapshot en memoria y el crawl en curso (aislamiento entre casos). */
+/** Solo para tests: sin espera entre reintentos del multiget. */
+export function __setMultigetRetryDelayForTests(ms) {
+  MULTIGET_RETRY_DELAY_MS = ms;
+}
+
 export function __resetSnapshotCacheForTests() {
   memSnapshot = null;
   crawlInFlight = null;
@@ -369,10 +417,14 @@ async function fetchRawRows() {
   let tnRows = [];
 
   let mlAuthError = false;
+  let mlFailedIds = [];
+  let mlScanIncomplete = false;
+  let tnFailed = false;
   if (mlConnected && tokens.mercadolibre?.user_id) {
     const runMlFetch = async (token) => {
       const rows = [];
       let authFailed = false;
+      let scanIncomplete = false;
       // Doc ML: /users/$USER_ID/items/search con limit (máx 100) y offset; results = array de IDs
       const limit = 100;
       const userId = tokens.mercadolibre.user_id;
@@ -395,6 +447,7 @@ async function fetchRawRows() {
           const res = await ml.fetchWith429Retry(url, { headers: authHeaders }, 'search');
           if (!res.ok) {
             if (res.status === 401) authFailed = true;
+            else scanIncomplete = true;
             console.error('[ML] search(scan) failed:', res.status, (await res.text()).slice(0, 400));
             break;
           }
@@ -418,38 +471,68 @@ async function fetchRawRows() {
       if (authFailed) return { mlRows: rows, authFailed: true };
       console.log('[ML] total ids obtenidos:', allIds.length);
 
-      // Doc ML: multiget GET /items?ids=ID1,ID2,... máx 20 por request; respuesta [{ code, body }]
-      // El mlLimiter controla concurrencia y espaciado — no hace falta delay manual.
+      // Doc ML ("Migración de consultas múltiples"): GET /items/bulk?ids=ID1,…,ID20 → [{ id,
+      // status_code, body }]. El mlLimiter controla concurrencia y espaciado.
+      // Una tanda que falla entera (403, 5xx, 429 agotado, timeout) o un ítem con status ≠ 200/404
+      // NO se da por vacío: sus ids se vuelven a pedir en tandas, de a una por vez, y lo que siga
+      // fallando vuelve en `failedIds` para que la foto conserve lo que ya sabía de esos ítems.
       const batchSize = 20;
       const headers = { Authorization: `Bearer ${token}` };
-      const batches = [];
-      for (let i = 0; i < allIds.length; i += batchSize) batches.push(allIds.slice(i, i + batchSize));
+      const toBatches = (ids) => {
+        const out = [];
+        for (let i = 0; i < ids.length; i += batchSize) out.push(ids.slice(i, i + batchSize));
+        return out;
+      };
+      const fetchBatch = async (batch) => {
+        const url = `https://api.mercadolibre.com/items/bulk?ids=${batch.join(',')}&include_attributes=all`;
+        try {
+          const res = await ml.fetchWith429Retry(url, { headers }, 'multiget');
+          if (!res.ok) {
+            const body = await res.text().catch(() => '');
+            console.error('[ML] multiget failed:', res.status, body.slice(0, 300));
+            return { items: [], failed: batch };
+          }
+          const arr = await res.json();
+          const items = [];
+          const failed = [];
+          const seen = new Set();
+          const asked = new Set(batch.map(String));
+          for (const x of Array.isArray(arr) ? arr : []) {
+            const status = x?.status_code ?? x?.code;
+            const id = String(x?.id ?? x?.body?.id ?? '');
+            if (!asked.has(id) || seen.has(id)) continue;
+            seen.add(id);
+            if (status === 200 && x.body?.id && !x.body.error) items.push(x.body);
+            else if (status !== 404 && id) failed.push(id); // 404 = el ítem ya no existe
+          }
+          // Un id que la respuesta ni menciona tampoco se da por borrado.
+          for (const id of batch) if (!seen.has(String(id))) failed.push(String(id));
+          return { items, failed };
+        } catch (e) {
+          console.error('[ML] multiget failed:', e.message);
+          return { items: [], failed: batch };
+        }
+      };
 
-      const batchResults = await Promise.all(
-        batches.map(batch => {
-          const url = `https://api.mercadolibre.com/items?ids=${batch.join(',')}&include_attributes=all`;
-          return ml.fetchWith429Retry(url, { headers }, 'multiget').then(async res => {
-            if (!res.ok) {
-              console.error('[ML] multiget failed:', res.status);
-              return [];
-            }
-            const multiget = await res.json();
-            const items = Array.isArray(multiget)
-              ? multiget.map(x => (x && x.code === 200 ? x.body : null)).filter(Boolean)
-              : [];
-            return items.filter(it => it && it.id && !it.error);
-          });
-        })
-      );
+      const firstPass = await Promise.all(toBatches(allIds).map(fetchBatch));
+      const allValid = firstPass.flatMap((r) => r.items);
+      let failedIds = firstPass.flatMap((r) => r.failed);
+      for (let attempt = 1; attempt <= MULTIGET_RETRY_PASSES && failedIds.length; attempt++) {
+        console.warn(`[ML] ${failedIds.length} publicaciones no llegaron: reintento ${attempt}, en tandas y de a una.`);
+        await sleep(MULTIGET_RETRY_DELAY_MS * attempt);
+        const retry = [];
+        for (const batch of toBatches(failedIds)) retry.push(await fetchBatch(batch));
+        allValid.push(...retry.flatMap((r) => r.items));
+        failedIds = retry.flatMap((r) => r.failed);
+      }
       // El filtro de catalog_listing corre sobre el TOTAL de la cuenta, no por tanda de 20: el scan
       // de ML suele devolver los ítems en orden de creación, así que crear varias publicaciones de
       // catálogo seguidas las agrupa en la misma tanda — filtrar por tanda podía dejarlas pasar
       // enteras (fallback "no vaciar la tanda") justo cuando eran todas de catálogo.
-      const allValid = batchResults.flat();
       const originalsOnly = allValid.filter(it => it.catalog_listing !== true);
       rows.push(...flattenMlItems(originalsOnly.length ? originalsOnly : allValid));
-      console.log('[ML] mlRows final:', rows.length);
-      return { mlRows: rows, authFailed: false };
+      console.log('[ML] mlRows final:', rows.length, failedIds.length ? `(${failedIds.length} publicaciones sin leer)` : '');
+      return { mlRows: rows, authFailed: false, failedIds, scanIncomplete };
     };
     try {
       let result = await runMlFetch(accessToken);
@@ -458,17 +541,20 @@ async function fetchRawRows() {
         const newToken = await tryRefreshMlToken();
         if (newToken) {
           result = await runMlFetch(newToken);
-          if (!result.authFailed) mlRows = result.mlRows;
         }
         if (result.authFailed) {
           mlAuthError = true;
           setMlTokenKnownInvalid(true);
         }
-      } else {
+      }
+      if (!result.authFailed) {
         mlRows = result.mlRows;
+        mlFailedIds = result.failedIds || [];
+        mlScanIncomplete = !!result.scanIncomplete;
       }
     } catch (e) {
       console.error('ML analysis error:', e);
+      mlScanIncomplete = true;
     }
   } else {
     if (mlConnected && !tokens.mercadolibre?.user_id) {
@@ -489,10 +575,16 @@ async function fetchRawRows() {
     } catch (e) {
       if (e.status === 401) setTnTokenKnownInvalid(true);
       console.error('TN analysis error:', e);
+      tnFailed = true;
     }
   }
 
-  return { mlRows, tnRows, mlConnected, tnConnected, mlAuthError };
+  return {
+    mlRows, tnRows, mlConnected, tnConnected, mlAuthError,
+    ...(mlFailedIds.length ? { mlFailedIds } : {}),
+    ...(mlScanIncomplete ? { mlScanIncomplete } : {}),
+    ...(tnFailed ? { tnFailed } : {})
+  };
 }
 
 /**
@@ -500,7 +592,7 @@ async function fetchRawRows() {
  * Es barato (solo agrupa en memoria), así que corre en cada lectura. También refresca la
  * resolución por SKU (setResolutionFromAnalysis) que usa la sincronización de stock.
  */
-function computeAnalysis({ mlRows: allMlRows = [], tnRows = [], mlConnected = false, tnConnected = false, mlAuthError = false }) {
+function computeAnalysis({ mlRows: allMlRows = [], tnRows = [], mlConnected = false, tnConnected = false, mlAuthError = false, mlStaleItems = 0, tnStale = false }) {
   // Las publis Full (sufijo -FULL o logística Full de ML) tienen stock propio y no se emparejan
   // con TN: no son "solo en ML", ni duplicados, ni pares. Van aparte en `fullML`.
   const fullML = allMlRows.filter(isFullRow);
@@ -563,6 +655,9 @@ function computeAnalysis({ mlRows: allMlRows = [], tnRows = [], mlConnected = fa
     mlConnected,
     tnConnected,
     mlAuthError: mlAuthError || false,
+    // Ítems de ML / catálogo de TN que el último crawl no pudo leer: muestran sus datos anteriores.
+    mlStaleItems: mlStaleItems || 0,
+    tnStale: !!tnStale,
     summary: {
       totalML: mlRows.length,
       totalTN: tnRows.length,

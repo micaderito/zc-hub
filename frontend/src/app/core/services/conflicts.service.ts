@@ -85,6 +85,10 @@ export interface ConflictAnalysis {
   tnConnected: boolean;
   /** true cuando el token de ML venció y el refresh falló; hay que reconectar desde Inicio */
   mlAuthError?: boolean;
+  /** Publicaciones de ML que el último "Actualizar" no pudo leer: se muestran con sus datos anteriores. */
+  mlStaleItems?: number;
+  /** true si el último "Actualizar" no pudo leer Tienda Nube: se muestran sus datos anteriores. */
+  tnStale?: boolean;
   summary: {
     totalML?: number;
     totalTN?: number;

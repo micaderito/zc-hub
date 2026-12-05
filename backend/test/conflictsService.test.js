@@ -90,6 +90,7 @@ before(async () => {
     exports: { evaluateStockAlerts: async () => { alertCalls.push(dbState.renames.length); } },
   });
   conflictsService = await import('../src/services/conflictsService.js');
+  conflictsService.__setMultigetRetryDelayForTests(0);
 });
 
 beforeEach(() => {
@@ -143,7 +144,7 @@ test('ML: trae ítems (uno con variantes, otro simple) vía search + multiget', 
     if (url.includes('/items/search')) {
       return makeRes({ json: { results: ['MLA1', 'MLA2'], paging: { total: 2 } } });
     }
-    if (url.includes('/items?ids=')) {
+    if (url.includes('/items/bulk?ids=')) {
       return makeRes({
         json: [
           {
@@ -186,7 +187,7 @@ test('ML: paginación scan sigue el scroll_id hasta agotar resultados', async ()
       if (call === 2) return makeRes({ json: { results: Array.from({ length: 50 }, (_, i) => `MLB${i}`), scroll_id: 'SCROLL-1' } });
       return makeRes({ json: { results: [], scroll_id: 'SCROLL-1' } });
     }
-    if (url.includes('/items?ids=')) return makeRes({ json: [] });
+    if (url.includes('/items/bulk?ids=')) return makeRes({ json: [] });
     throw new Error('URL inesperada ' + url);
   };
   await conflictsService.getAnalysis();
@@ -257,7 +258,7 @@ test('ML y TN con el mismo SKU quedan matched; SKU duplicado en ML se agrupa apa
   storeState.tokens.tiendanube = { access_token: 'tn-tok', store_id: '55' };
   mlState.responder = (url) => {
     if (url.includes('/items/search')) return makeRes({ json: { results: ['MLA1', 'MLA2', 'MLA3'], paging: { total: 3 } } });
-    if (url.includes('/items?ids=')) {
+    if (url.includes('/items/bulk?ids=')) {
       return makeRes({
         json: [
           { code: 200, body: { id: 'MLA1', title: 'A', catalog_listing: false, seller_sku: 'SKU-MATCH', price: 10, available_quantity: 1 } },
@@ -289,7 +290,7 @@ test('varias publicaciones de catálogo creadas juntas no se cuelan por caer en 
   storeState.tokens.mercadolibre.user_id = 999;
   mlState.responder = (url) => {
     if (url.includes('/items/search')) return makeRes({ json: { results: allIds, paging: { total: allIds.length } } });
-    if (url.includes('/items?ids=')) {
+    if (url.includes('/items/bulk?ids=')) {
       const idsParam = new URL(url).searchParams.get('ids').split(',');
       const bodies = idsParam.map((id) => (id === 'MLA-ORIG'
         ? { id: 'MLA-ORIG', title: 'Original', catalog_listing: false, seller_sku: 'DUP-SKU', price: 10, available_quantity: 1 }
@@ -310,7 +311,7 @@ test('ítems sin SKU van a noSkuML / noSkuTN', async () => {
   storeState.tokens.mercadolibre.user_id = 999;
   mlState.responder = (url) => {
     if (url.includes('/items/search')) return makeRes({ json: { results: ['MLA1'], paging: { total: 1 } } });
-    if (url.includes('/items?ids=')) {
+    if (url.includes('/items/bulk?ids=')) {
       return makeRes({ json: [{ code: 200, body: { id: 'MLA1', title: 'Sin sku', catalog_listing: false, price: 1, available_quantity: 1 } }] });
     }
     throw new Error('URL inesperada ' + url);
@@ -511,7 +512,7 @@ test('patchTnSku no se pierde si un crawl de reconcile termina después del parc
       await new Promise((r) => setTimeout(r, 30));
       return makeRes({ json: { results: ['MLA1'], paging: { total: 1 } } });
     }
-    if (url.includes('/items?ids=')) {
+    if (url.includes('/items/bulk?ids=')) {
       return makeRes({
         json: [{ code: 200, body: { id: 'MLA1', title: 'X', catalog_listing: false, seller_sku: 'NUEVO', price: 1, available_quantity: 1 } }],
       });
@@ -987,4 +988,125 @@ test('cambio de SKU: sacar la publicación del catálogo no es un renombre', asy
   await conflictsService.refreshMlItemInSnapshot('tok', 'MLA1');
   await flush();
   assert.deepEqual(dbState.renames, []);
+});
+
+// ─── Crawl incompleto (incidente 2026-12-05: ML contestó 403 a la mitad de las tandas) ─────────
+
+const mlItem = (id, sku, stock = 5) => ({ id, title: id, catalog_listing: false, seller_sku: sku, price: 100, available_quantity: stock });
+const bulkOk = (items) => makeRes({ json: items.map((it) => ({ id: it.id, status_code: 200, body: it })) });
+const idsOf = (url) => new URL(url).searchParams.get('ids').split(',');
+
+function connectMl(ids) {
+  storeState.mlToken = 'tok';
+  storeState.tokens.mercadolibre.user_id = 999;
+  return (url, onBulk) => {
+    if (url.includes('/items/search')) return makeRes({ json: { results: ids, paging: { total: ids.length } } });
+    if (url.includes('/items/bulk?ids=')) return onBulk(idsOf(url));
+    throw new Error('URL inesperada ' + url);
+  };
+}
+
+function prevSnapshot(mlRows, tnRows = []) {
+  dbState.hasDb = true;
+  dbState.snapshot = { at: Date.now() - 7 * 60 * 60 * 1000, data: { mlRows, tnRows, mlConnected: true, tnConnected: true, mlAuthError: false } };
+}
+
+const mlRowOf = (id, sku, stock = 5) => ({ type: 'ml', itemId: id, variationId: null, sku, hasSku: true, stock, price: 100, title: id });
+
+test('crawl: usa /items/bulk y lee status_code', async () => {
+  const route = connectMl(['MLA1', 'MLA2']);
+  mlState.responder = (url) => route(url, (ids) => bulkOk(ids.map((id, i) => mlItem(id, `S${i}`))));
+  const result = await conflictsService.getAnalysis({ force: true });
+  assert.equal(result.summary.totalML, 2);
+  assert.equal(result.mlStaleItems, 0);
+});
+
+test('crawl: una tanda con 403 se reintenta y entra a la foto', async () => {
+  const route = connectMl(['MLA1', 'MLA2']);
+  let calls = 0;
+  mlState.responder = (url) => route(url, (ids) => (++calls === 1 ? makeRes({ status: 403, json: { message: 'forbidden' } }) : bulkOk(ids.map((id) => mlItem(id, id)))));
+  const result = await conflictsService.getAnalysis({ force: true });
+  assert.equal(result.summary.totalML, 2);
+  assert.equal(result.mlStaleItems, 0);
+  assert.equal(calls, 2);
+});
+
+test('crawl: lo que sigue fallando conserva sus filas de la foto anterior (y no queda "solo en TN")', async () => {
+  prevSnapshot([mlRowOf('MLA1', 'A'), mlRowOf('MLA2', 'B')], [{ type: 'tn', productId: 1, variantId: 11, sku: 'B', hasSku: true, stock: 5 }]);
+  const route = connectMl(['MLA1', 'MLA2']);
+  mlState.responder = (url) => route(url, (ids) => (ids.includes('MLA2') && ids.length === 1
+    ? makeRes({ status: 403, json: {} })
+    : makeRes({ json: ids.map((id) => (id === 'MLA2' ? { id, status_code: 403, body: null } : { id, status_code: 200, body: mlItem(id, 'A', 9) })) })));
+  storeState.tokens.tiendanube = { access_token: 'tn', store_id: 1 };
+  tnState.getProductsImpl = async () => [{ id: 1, name: { es: 'B' }, images: [], variants: [{ id: 11, sku: 'B', price: '100', stock: 5 }] }];
+  const result = await conflictsService.getAnalysis({ force: true });
+  assert.equal(result.summary.totalML, 2);
+  assert.equal(result.mlStaleItems, 1);
+  assert.equal(result.onlyTN.length, 0, 'B sigue con su par de ML');
+  assert.equal(result.matched.length, 1);
+  const saved = dbState.snapshot.data;
+  assert.equal(saved.mlRows.find((r) => r.itemId === 'MLA1').stock, 9, 'lo que sí llegó se actualiza');
+  assert.equal(saved.mlStaleItems, 1);
+});
+
+test('crawl: un ítem que ML ya no lista sale de la foto aunque otro haya fallado', async () => {
+  prevSnapshot([mlRowOf('MLA1', 'A'), mlRowOf('MLA9', 'Z')]);
+  const route = connectMl(['MLA1']);
+  mlState.responder = (url) => route(url, () => makeRes({ status: 403, json: {} }));
+  await conflictsService.getAnalysis({ force: true });
+  assert.deepEqual(dbState.snapshot.data.mlRows.map((r) => r.itemId), ['MLA1']);
+});
+
+test('crawl: un 404 dentro del bulk es un ítem borrado, no una falla', async () => {
+  prevSnapshot([mlRowOf('MLA1', 'A'), mlRowOf('MLA2', 'B')]);
+  const route = connectMl(['MLA1', 'MLA2']);
+  mlState.responder = (url) => route(url, () => makeRes({ json: [{ id: 'MLA1', status_code: 200, body: mlItem('MLA1', 'A') }, { id: 'MLA2', status_code: 404, body: null }] }));
+  const result = await conflictsService.getAnalysis({ force: true });
+  assert.equal(result.summary.totalML, 1);
+  assert.equal(result.mlStaleItems, 0);
+});
+
+test('crawl: un timeout en una tanda no deja ML vacío', async () => {
+  prevSnapshot([mlRowOf('MLA1', 'A')]);
+  const route = connectMl(['MLA1']);
+  mlState.responder = (url) => route(url, () => { throw Object.assign(new Error('ML request timeout'), { timeout: true }); });
+  const result = await conflictsService.getAnalysis({ force: true });
+  assert.equal(result.summary.totalML, 1);
+  assert.equal(result.mlStaleItems, 1);
+});
+
+test('crawl: si el listado de ML se corta, ML queda como estaba', async () => {
+  prevSnapshot([mlRowOf('MLA1', 'A'), mlRowOf('MLA2', 'B')]);
+  storeState.mlToken = 'tok';
+  storeState.tokens.mercadolibre.user_id = 999;
+  let page = 0;
+  mlState.responder = (url) => {
+    if (url.includes('/items/search')) {
+      page++;
+      return page === 1 ? makeRes({ json: { results: ['MLA1'], scroll_id: 'S' } }) : makeRes({ status: 500, json: {} });
+    }
+    return bulkOk([mlItem('MLA1', 'A', 1)]);
+  };
+  const result = await conflictsService.getAnalysis({ force: true });
+  assert.equal(result.summary.totalML, 2);
+});
+
+test('crawl: si TN falla, TN queda como estaba y ML se actualiza', async () => {
+  prevSnapshot([mlRowOf('MLA1', 'A')], [{ type: 'tn', productId: 1, variantId: 11, sku: 'A', hasSku: true, stock: 5 }]);
+  const route = connectMl(['MLA1']);
+  mlState.responder = (url) => route(url, (ids) => bulkOk(ids.map((id) => mlItem(id, 'A', 3))));
+  storeState.tokens.tiendanube = { access_token: 'tn', store_id: 1 };
+  tnState.getProductsImpl = async () => { throw Object.assign(new Error('500'), { status: 500 }); };
+  const result = await conflictsService.getAnalysis({ force: true });
+  assert.equal(result.matched.length, 1);
+  assert.equal(result.tnStale, true);
+});
+
+test('crawl: sin foto anterior, un crawl incompleto guarda lo que llegó', async () => {
+  dbState.hasDb = true;
+  const route = connectMl(['MLA1', 'MLA2']);
+  mlState.responder = (url) => route(url, () => makeRes({ json: [{ id: 'MLA1', status_code: 200, body: mlItem('MLA1', 'A') }, { id: 'MLA2', status_code: 403, body: null }] }));
+  const result = await conflictsService.getAnalysis({ force: true });
+  assert.equal(result.summary.totalML, 1);
+  assert.equal(result.mlStaleItems, 1);
 });

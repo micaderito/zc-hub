@@ -20,14 +20,43 @@ import { markSaleReturned } from './salesService.js';
  * refresca el análisis (getAnalysis, con su propio cache) y se reintenta la resolución.
  */
 async function ensureSkuResolved(sku, side) {
-  const resolved = side === 'tn' ? getTnVariantBySku(sku) : getMlItemBySku(sku);
-  if (resolved) return;
+  const resolve = () => (side === 'tn' ? getTnVariantBySku(sku) : getMlItemBySku(sku));
+  if (resolve()) return;
   try {
     const { getAnalysis } = await import('./conflictsService.js');
     const analysis = await getAnalysis();
     for (const m of analysis.mappings || []) addResolution(m);
   } catch (e) {
     console.error('[Sync] No se pudo refrescar el mapeo SKU→canal:', e.message);
+  }
+  if (side === 'ml' && !resolve()) await findMlItemForSku(sku);
+}
+
+/**
+ * Último recurso del lado ML: la foto del catálogo no tiene el SKU (un crawl al que ML no le
+ * contestó todo, incidente 2026-12-05), así que se le pregunta a ML directo por `seller_sku` y se
+ * meten esas publicaciones en la foto. Una venta de TN nunca tiene que quedarse sin descontar en ML
+ * porque a la foto le falte una fila.
+ */
+async function findMlItemForSku(sku) {
+  const s = String(sku || '').trim();
+  const sellerId = tokens.mercadolibre?.user_id;
+  if (!s || !sellerId) return;
+  try {
+    const token = await getMlToken();
+    if (!token) return;
+    const ids = await ml.findItemIdsBySellerSku(token, sellerId, s);
+    if (!ids?.length) {
+      console.warn(`[Sync] SKU ${s}: no está en la foto y ML no devolvió ninguna publicación con ese SKU${ids === null ? ' (falló la búsqueda)' : ''}.`);
+      return;
+    }
+    for (const id of ids) await refreshMlItemInSnapshot(token, id);
+    const { getAnalysis } = await import('./conflictsService.js');
+    const analysis = await getAnalysis();
+    for (const m of analysis.mappings || []) addResolution(m);
+    console.log(`[Sync] SKU ${s}: faltaba en la foto, se buscó en ML por SKU (${ids.join(', ')}) → ${getMlItemBySku(s) ? 'resuelto' : 'sigue sin resolver'}.`);
+  } catch (e) {
+    console.error(`[Sync] SKU ${s}: la búsqueda en ML por SKU falló:`, e.message);
   }
 }
 
