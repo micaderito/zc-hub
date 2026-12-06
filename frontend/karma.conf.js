@@ -26,7 +26,7 @@ module.exports = function (config) {
     customLaunchers: {
       ChromeHeadlessCI: {
         base: 'ChromeHeadless',
-        flags: ['--no-sandbox', '--disable-dev-shm-usage'],
+        flags: ['--no-sandbox', '--disable-dev-shm-usage', '--window-size=1280,900'],
       },
     },
     restartOnFileChange: true,
