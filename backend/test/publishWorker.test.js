@@ -110,7 +110,7 @@ before(async () => {
         if (publishState.planTnThrows) throw publishState.planTnThrows;
         return publishState.tnUnits;
       },
-      publishMlUnit: async (body) => {
+      publishMlUnit: async () => {
         publishState.mlCallCount++;
         if (publishState.mlFailOnCall === publishState.mlCallCount) throw new Error('ML rechazó la 2ª unidad');
         if (publishState.mlThrows) throw publishState.mlThrows;

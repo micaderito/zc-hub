@@ -3,7 +3,6 @@ import { QueryClient, injectQuery, keepPreviousData } from '@tanstack/angular-qu
 import {
   DISPATCH_NOTES_QUERY_KEY,
   DISPATCH_QUERY_KEY,
-  DispatchItem,
   DispatchList,
   DispatchPackage,
   DispatchService,

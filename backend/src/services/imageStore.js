@@ -162,7 +162,7 @@ export async function saveImageBuffer({ filename, mime, buffer }) {
     throw Object.assign(new Error('La imagen supera los 10 MB'), { statusCode: 400 });
   }
   const id = crypto.randomBytes(16).toString('hex');
-  const name = String(filename || 'imagen').replace(/[^\w.\-]+/g, '_').slice(0, 120) || 'imagen';
+  const name = String(filename || 'imagen').replace(/[^\w.-]+/g, '_').slice(0, 120) || 'imagen';
   if (useSupabase) {
     await supabaseUpload(`${id}/original.${extFromMime(type)}`, buffer, type);
     await supabaseUpload(`${id}/meta.json`, Buffer.from(JSON.stringify({ mime: type, filename: name, createdAt: Date.now() })), 'application/json');

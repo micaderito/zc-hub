@@ -63,5 +63,6 @@ export class PhoneSectionComponent {
   readonly missing = input(0);
   /** Mostrar el ✓ cuando no falta nada (en Editar publicación no hay "completa"). */
   readonly complete = input(false);
+  // eslint-disable-next-line @angular-eslint/no-output-native -- el host no es <details>: no hay evento nativo `toggle` que choque
   readonly toggle = output<void>();
 }

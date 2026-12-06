@@ -19,8 +19,6 @@
 
 /** Confianza de cada escalón, para ordenar y para decidir si se auto-aplica. */
 const SOURCE_SCORE = { exact: 1, saved: 1, base: 0.95, group: 0.9, text: 0 };
-/** Los que se aplican solos; el resto queda "sugerido, a confirmar". */
-const AUTO_SOURCES = new Set(['exact', 'saved', 'base', 'group']);
 
 /** Normaliza para comparar: sin acentos, mayúsculas, sin separadores. */
 export function normalizeCode(raw) {
@@ -43,7 +41,7 @@ export function normalizeCode(raw) {
 export function expandCode(code) {
   const raw = String(code ?? '').trim();
   if (!raw) return [];
-  const parts = raw.split(/[/\-]/).map((s) => s.trim()).filter(Boolean);
+  const parts = raw.split(/[/-]/).map((s) => s.trim()).filter(Boolean);
   if (parts.length <= 1) return [raw];
 
   const base = parts[0];
