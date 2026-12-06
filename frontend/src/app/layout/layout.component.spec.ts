@@ -41,8 +41,14 @@ describe('LayoutComponent', () => {
     });
   }
 
+  // El panel arranca angosto entre 761 y 1023px: los tests que asumen escritorio no pueden depender
+  // del tamaño de la ventana del navegador de Karma (en Linux headless es 800px).
   const fakeMedia = (matches: boolean) =>
-    spyOn(window, 'matchMedia').and.returnValue({ matches } as MediaQueryList);
+    spyOn(window, 'matchMedia').and.returnValue({
+      matches,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    } as unknown as MediaQueryList);
 
   it('se crea y arranca con el panel expandido', () => {
     fakeMedia(false);
@@ -91,6 +97,7 @@ describe('LayoutComponent', () => {
   });
 
   it('toggleSidebar() alterna el estado colapsado', () => {
+    fakeMedia(false);
     setup();
     const fixture = TestBed.createComponent(LayoutComponent);
     const component = fixture.componentInstance;
@@ -137,6 +144,7 @@ describe('LayoutComponent', () => {
     });
 
     it('muestra el chip "Solo lectura" solo para lectura', () => {
+      fakeMedia(false);
       setup(lectura);
       const fixture = TestBed.createComponent(LayoutComponent);
       fixture.detectChanges();

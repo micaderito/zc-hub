@@ -10,7 +10,8 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "test": "ML_MIN_SPACING_MS=0 node --experimental-test-module-mocks --test test/*.test.js"
+    "test": "ML_MIN_SPACING_MS=0 node --experimental-test-module-mocks --test test/*.test.js",
+    "lint": "eslint ."
   },
   "dependencies": {
     "cors": "^2.8.5",
@@ -19,5 +20,10 @@
     "jsonwebtoken": "^9.0.3",
     "node-fetch": "^3.3.2",
     "pg": "^8.13.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.0"
   }
 }

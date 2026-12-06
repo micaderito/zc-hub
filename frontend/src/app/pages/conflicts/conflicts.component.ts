@@ -1,4 +1,4 @@
-import { Component, OnInit, ChangeDetectorRef, inject, effect, signal } from '@angular/core';
+import { Component, ChangeDetectorRef, inject, effect, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -55,7 +55,7 @@ import { mediaSignal, PHONE_QUERY } from '../../shared/utils/media-signal';
   templateUrl: './conflicts.component.html',
   styleUrl: './conflicts.component.scss'
 })
-export class ConflictsComponent implements OnInit {
+export class ConflictsComponent {
   analysis: ConflictAnalysis | null = null;
   loading = true;
   /** true cuando hay refetch en segundo plano (ej. tras editar SKU) */
@@ -161,8 +161,6 @@ export class ConflictsComponent implements OnInit {
     this.searchQuery.set(q);
     this.currentPage.set(1);
   }
-
-  ngOnInit() {}
 
   /** Refresh manual en curso (crawl a los canales, por fuera de la query): loading del botón. */
   readonly refreshing = signal(false);

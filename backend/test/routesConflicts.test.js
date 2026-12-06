@@ -514,7 +514,6 @@ test('POST /update-prices: lee el valor previo de TN ANTES de escribir, no despu
   storeState.tokens.tiendanube = { access_token: 'tn-tok', store_id: '5' };
   patchState.tnSnapshotRow = { stock: 10, price: null, sku: 'SKU-1' };
   patchState.calls = [];
-  const callOrder = [];
   const originalUpdateStock = tnState.updateVariantStockResult;
   await fetch(`${baseUrl}/update-prices`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },

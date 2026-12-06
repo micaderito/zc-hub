@@ -4,7 +4,6 @@ import { ConflictRowComponent } from './conflict-row.component';
 
 describe('ConflictRowComponent', () => {
   let fixture: ComponentFixture<ConflictRowComponent>;
-  let component: ConflictRowComponent;
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
@@ -12,7 +11,6 @@ describe('ConflictRowComponent', () => {
     }).compileComponents();
 
     fixture = TestBed.createComponent(ConflictRowComponent);
-    component = fixture.componentInstance;
   });
 
   function setInputs(overrides: {

@@ -62,7 +62,7 @@ export function parseArNumber(raw) {
 export function canonicalCode(raw) {
   return String(raw ?? '')
     .toUpperCase()
-    .replace(/\s*([/\-])\s*/g, '$1')
+    .replace(/\s*([/-])\s*/g, '$1')
     .replace(/^FULL\s*/, 'FULL ')
     .replace(/^REP\s*/, 'REP')
     .replace(/\s+/g, ' ')

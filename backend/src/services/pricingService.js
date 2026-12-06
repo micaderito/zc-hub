@@ -899,7 +899,7 @@ const targetOf = (e) => (e.isPack ? { type: 'pack', id: String(e.packId) } : { t
  * @param {{ label, sourceFilename?, supplierKey?, profileId?: number|null, rows, format? }} input
  *   `profileId` ausente/null = la default del proveedor.
  */
-export async function confirmImport({ label, sourceFilename, supplierKey = DEFAULT_SUPPLIER, profileId = null, rows, format }) {
+export async function confirmImport({ label, sourceFilename, supplierKey = DEFAULT_SUPPLIER, profileId = null, rows }) {
   const items = (rows || []).filter((r) => r?.valid !== false && r?.code);
   const { names } = await loadCatalogContext();
   const supplier = (await listSuppliers()).find((s) => s.key === supplierKey);

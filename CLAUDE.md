@@ -1953,3 +1953,10 @@ filtro por canal, cancelados, tilde optimista, lightbox, aviso de canal caído, 
 y `despachos-phone.component.spec.ts` (filas, "+N", tilde sin abrir, hoja, Atrasados, Ya despachados).
 
 Correr con `npm test` en `backend/` (necesita Node ≥ 24: con Node 20/22 el mockeo de módulos de `node:test` rompe los imports de `pg` y `node-fetch`).
+
+**CI de los PR** (`.github/workflows/ci.yml`): backend `npm run lint` + `npm test` con un Postgres 16
+de servicio (así `publishJobsRealDb.test.js` corre de verdad en vez de saltearse); frontend
+`npm run lint` + `npm run test:ci` (Chrome headless sin sandbox, `karma.conf.js`) + `npm run build:prod`
+(el único que chequea el tope de 16 kB por hoja). ESLint: `eslint.config.js` de cada carpeta
+(recomendado de ESLint / typescript-eslint / angular-eslint, con `any` permitido, selectores `zc-`/`app-`
+y `!= null` en templates). Correr los dos `lint` antes de abrir un PR.

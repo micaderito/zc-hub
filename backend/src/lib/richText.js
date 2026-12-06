@@ -42,7 +42,7 @@ export function plainTextToHtml(text) {
  *   básicas se decodifican. Un "<" suelto ("< 21 cm") no es una etiqueta y se deja.
  */
 const ML_KEEP_SYMBOLS = new Set(['©', '®', '™']);
-const ML_INVISIBLES = /[︀-️​-‏⁠﻿⃣]/g;
+const ML_INVISIBLES = /[\uFE00-\uFE0F\u200B-\u200F\u2060\uFEFF]|\u20E3/g;
 
 export function toMlPlainText(text) {
   let out = String(text || '').replace(/\r\n?/g, '\n');
@@ -61,7 +61,7 @@ export function toMlPlainText(text) {
   out = out
     .replace(/\p{Extended_Pictographic}/gu, (c) => (ML_KEEP_SYMBOLS.has(c) ? c : ''))
     .replace(ML_INVISIBLES, '')
-    .replace(/ /g, ' ');
+    .replace(/\u00A0/g, ' ');
   return out
     .split('\n')
     .map((line) => line.replace(/[ \t]{2,}/g, ' ').trim())
