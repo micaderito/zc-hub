@@ -1662,6 +1662,10 @@ sigue) → `rename:<sku>` (original a `-FULL`) → `stock:<sku>` (original = res
 stock de la copia). Una clásica se copia entera como ficha UP (la cuenta no puede crear
 `variations[]`); las variantes que no van a Full quedan en 0 en la original. Progreso con
 `GET /api/products/jobs/:id`; reintentar desde Publicaciones → Historial no duplica lo hecho.
+La reserva de la original viaja con `contextJson.fullReserve` (ML puede tener ya su marca de Full
+porque se la eligió para un envío, y sin eso la Cola ML la frenaba) y `stock:<sku>` espera hasta 45 s
+a la Cola ML: queda en error si ML no la aplicó. Incidente 2026-12-06: el paso daba "Full 12" al
+encolar, la tarea fallaba en la cola y la original de Negro quedó con sus 25.
 **Sin probar contra ML real:** que la copia de una ficha UP con el mismo `family_name` no se una a la
 ficha de la original, y qué atributos rechaza ML al copiar (se saltean los `read_only`/`fixed`/`inferred`).
 

@@ -188,7 +188,7 @@ async function processFullJob(job, payload) {
   const { runFullSetup, fullSetupUnits } = await import('./mlFullSetup.js');
   const { isUserProductSeller } = await import('../lib/mlUserProducts.js');
   const { setTnStockManual } = await import('./tnManualWrites.js');
-  const { enqueueMlTask } = await import('../db.js');
+  const { enqueueMlTask, getMlTaskStatus } = await import('../db.js');
   const { patchMlSku, refreshMlItemInSnapshot } = await import('./conflictsService.js');
   const mlApi = await import('../lib/mercadolibre.js');
   const keys = fullSetupUnits(payload);
@@ -212,6 +212,7 @@ async function processFullJob(job, payload) {
     isUserProductSeller,
     setTnStockManual,
     enqueueMlTask,
+    getMlTaskStatus,
     patchMlSku,
     refreshMlItem: (id) => refreshMlItemInSnapshot(token, id),
   });
