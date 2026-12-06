@@ -79,6 +79,17 @@ describe('PairCardComponent', () => {
     expect(el.querySelector('.pair-sku code')?.textContent?.trim()).toBe('SKU-PAR');
   });
 
+  it('muestra el stock del depósito Marañón con el iconito, y nada si no hay', () => {
+    setInputs();
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelector('.deposito-chip')).toBeNull();
+    fixture.componentRef.setInput('depositoStock', 7);
+    fixture.detectChanges();
+    const chip = el.querySelector('.deposito-chip')!;
+    expect(chip.querySelector('.ti-building-warehouse')).not.toBeNull();
+    expect(chip.textContent?.trim()).toBe('7');
+  });
+
   it('debería usar el SKU de ML como fallback cuando el par no tiene sku propio', () => {
     setInputs({ pair: { ml: makeMlRow({ sku: 'SKU-ML' }), tn: makeTnRow({ sku: null }) } });
 

@@ -254,6 +254,10 @@ verlas, a pedido de la usuaria). No se borran: el historial queda y volver a dar
 SKU **reusa la fila en 0** (`createDepositoItem`) en vez de dejar otra escondida. El embalaje en 0 sí
 se ve (es el aviso de que hay que comprar). Un 0 no cambia `getDepositoStockBySku`.
 
+**En Productos** (2026-12-06): cada par muestra un chip con el iconito del depósito y las unidades
+(tarjeta, fila y hoja del celu). Sale de `GET /api/deposito` con la misma clave de query que la página
+Depósito (`['deposito','items']`), sumado por SKU en el front: no cambia `GET /api/conflicts`.
+
 **Historial por fila** (2026-11-17, `deposito_movements`): cada alta, ajuste (+/−), cambio de
 cantidad al editar y baja deja una fila con `delta`, `quantity_after` y quién (`req.user.username`),
 en la MISMA transacción que el cambio (`withDepositoTx` en `db.js`). El ajuste registra lo que cambió

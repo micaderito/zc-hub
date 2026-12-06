@@ -32,6 +32,9 @@ import { pairTitle, pairVariant } from '../pair-row/pair-row.component';
         <div class="ps-stat"><small><span class="stock-dot ml"></span>Mercado Libre</small><b>{{ stockML() }}</b> <span>u.</span></div>
         <div class="ps-stat"><small><span class="stock-dot tn"></span>Tienda Nube</small><b [class.warn]="stockML() !== stockTN()">{{ stockTN() }}</b> <span>u.</span></div>
       </div>
+      @if (depositoStock() > 0) {
+        <p class="ps-note"><i class="ti ti-building-warehouse" aria-hidden="true"></i> {{ depositoStock() }} u. en el depósito Marañón</p>
+      }
       @if (stockQueued()) {
         <p class="ps-note"><i class="ti ti-clock" aria-hidden="true"></i> Hay un cambio de stock en la cola de ML: todavía no se aplicó.</p>
       }
@@ -85,6 +88,7 @@ export class PairSheetComponent implements OnInit {
   readonly pending = input(false);
   readonly stockQueued = input(false);
   readonly packName = input<string | null>(null);
+  readonly depositoStock = input(0);
   readonly supplierLabel = input<string | null>(null);
   readonly hasAlert = input(false);
 

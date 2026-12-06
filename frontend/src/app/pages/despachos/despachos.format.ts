@@ -76,6 +76,18 @@ export function purchasedLabel(p: DispatchPackage, today: string): string | null
   return `${relativeDay(dayKey, today)} ${timeAr(p.createdAt)}`;
 }
 
+/**
+ * Fecha y hora completas de la compra, para la hoja del celular: "hoy · sábado 6/12 14:32",
+ * "ayer · viernes 5/12 09:10" o "miércoles 3/12 18:40" (hora argentina). Siempre lleva la fecha.
+ */
+export function purchasedFullLabel(p: DispatchPackage, today: string): string | null {
+  if (!p.createdAt || Number.isNaN(new Date(p.createdAt).getTime())) return null;
+  const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: AR_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(p.createdAt));
+  const rel = relativeDay(dayKey, today);
+  const full = `${dayLabel(dayKey)} ${timeAr(p.createdAt)}`;
+  return rel === 'hoy' || rel === 'ayer' ? `${rel} · ${full}` : full;
+}
+
 export function dateTime(iso: string | null | undefined): string {
   if (!iso) return '';
   return new Intl.DateTimeFormat('es-AR', { timeZone: AR_TZ, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso));
