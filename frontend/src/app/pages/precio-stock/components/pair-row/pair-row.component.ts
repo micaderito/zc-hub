@@ -37,6 +37,7 @@ export function pairVariant(pair: { ml: MlRow; tn: TnRow }): string | null {
           <span class="pr-sub">
             @if (variant()) { <span>{{ variant() }}</span> · }<span class="pr-sku">{{ sku() || 'sin SKU' }}</span>
             @if (packName()) { <span class="zc-badge busy pr-pack"><i class="ti ti-box" aria-hidden="true"></i>{{ packName() }}</span> }
+            @if (depositoStock() > 0) { <span class="zc-badge pr-pack pr-dep" [title]="depositoStock() + ' u. en el depósito Marañón'"><i class="ti ti-building-warehouse" aria-hidden="true"></i>{{ depositoStock() }}</span> }
           </span>
           <span class="pr-prices"><span class="stock-dot ml"></span>{{ money(priceML()) }} · <span class="stock-dot tn"></span>{{ money(priceTN()) }}</span>
           @if (error()) { <span class="pr-err"><i class="ti ti-alert-circle" aria-hidden="true"></i> {{ error() }}</span> }
@@ -60,6 +61,8 @@ export function pairVariant(pair: { ml: MlRow; tn: TnRow }): string | null {
 export class PairRowComponent {
   readonly pair = input.required<{ ml: MlRow; tn: TnRow; sku?: string }>();
   readonly packName = input<string | null>(null);
+  /** Unidades en el depósito Marañón (0 = sin chip). */
+  readonly depositoStock = input(0);
   readonly stockML = input.required<number>();
   readonly stockTN = input.required<number>();
   readonly priceML = input<number>(0);

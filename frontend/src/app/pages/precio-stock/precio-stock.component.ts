@@ -28,6 +28,7 @@ import { PHONE_QUERY, mediaSignal } from '../../shared/utils/media-signal';
 import { ProductHistoryDialogComponent } from './components/product-history-dialog/product-history-dialog.component';
 import { PacksTabComponent } from './components/packs-tab/packs-tab.component';
 import { PacksService } from '../../core/services/packs.service';
+import { DepositoService } from '../../core/services/deposito.service';
 import { AlertsService, ALERTS_RULES_QUERY_KEY } from '../../core/services/alerts.service';
 import { PRODUCT_SUPPLIERS_QUERY_KEY, PricingService, SkuSupplierInfo } from '../../core/services/pricing.service';
 import { SessionService } from '../../core/services/session.service';
@@ -57,6 +58,7 @@ export class PrecioStockComponent {
   private readonly conflicts = inject(ConflictsService);
   private readonly packsSvc = inject(PacksService);
   private readonly alertsSvc = inject(AlertsService);
+  private readonly depositoSvc = inject(DepositoService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -188,6 +190,31 @@ export class PrecioStockComponent {
   getPairPackName(pair: { ml: MlRow; tn: TnRow; sku?: string }): string | null {
     const sku = pair.sku || pair.ml.sku || pair.tn.sku;
     return sku ? (this.skuPackIndex().get(sku) ?? null) : null;
+  }
+
+  /**
+   * Stock guardado en el depósito Marañón, para el chip con el iconito del depósito en cada par.
+   * Misma query que la página Depósito (`['deposito','items']`): cambiar algo ahí la refresca acá.
+   */
+  readonly depositoQuery = injectQuery(() => ({
+    queryKey: ['deposito', 'items'],
+    queryFn: () => firstValueFrom(this.depositoSvc.getAll()),
+    staleTime: 60 * 1000,
+  }));
+
+  /** SKU → unidades en el depósito (solo filas `producto`, sumadas si hay más de una). */
+  private readonly depositoBySku = computed<Map<string, number>>(() => {
+    const idx = new Map<string, number>();
+    for (const it of this.depositoQuery.data()?.items ?? []) {
+      if (it.itemType !== 'producto' || !it.sku || !(it.quantity > 0)) continue;
+      idx.set(it.sku, (idx.get(it.sku) ?? 0) + it.quantity);
+    }
+    return idx;
+  });
+
+  getPairDepositoStock(pair: { ml: MlRow; tn: TnRow; sku?: string }): number {
+    const sku = pair.sku || pair.ml.sku || pair.tn.sku;
+    return sku ? (this.depositoBySku().get(sku) ?? 0) : 0;
   }
 
   /** SKUs con una regla de alerta configurada, para pintar la campanita de la cabecera del par. */
