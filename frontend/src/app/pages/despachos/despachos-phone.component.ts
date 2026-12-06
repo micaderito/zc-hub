@@ -175,7 +175,7 @@ export class DespachosPhoneComponent {
   readonly units = fmt.units;
 
   purchased(p: DispatchPackage): string | null {
-    return fmt.purchasedLabel(p, this.today());
+    return fmt.purchasedFullLabel(p, this.today());
   }
 
   /** "Despachar" en la hoja: el horario de ML, la fecha de Próximos días o el estado de TN. */

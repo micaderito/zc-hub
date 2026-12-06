@@ -96,6 +96,28 @@ describe('DespachosPhoneComponent', () => {
     expect(el.querySelector('zc-bottom-sheet')).toBeNull();
   });
 
+  it('la hoja muestra la fecha y la hora de la compra', () => {
+    render([section('ml', [
+      pkg({ saleId: 'h', createdAt: '2026-10-09T17:32:00.000Z' }), // hoy 14:32 AR
+      pkg({ saleId: 'o', createdAt: '2026-10-06T21:40:00.000Z' }), // 06/10 18:40 AR
+    ])]);
+    const open = (i: number) => {
+      (el.querySelectorAll('.dp-row-main')[i] as HTMLButtonElement).click();
+      fixture.detectChanges();
+      return el.querySelector('zc-bottom-sheet .dp-bought')!.textContent!;
+    };
+    const today = open(0);
+    expect(today).toContain('Fecha y hora de la compra');
+    expect(today).toContain('hoy');
+    expect(today).toContain('9/10');
+    expect(today).toContain('14:32');
+    component.close();
+    fixture.detectChanges();
+    const older = open(1);
+    expect(older).toContain('6/10');
+    expect(older).toContain('18:40');
+  });
+
   it('Atrasados filtra a esa sección y tocarlo de nuevo vuelve a todo Hoy', () => {
     render([
       section('overdue', [pkg({ saleId: 'o', bucket: 'overdue', deadline: '2026-10-09T16:00:00.000Z' })], { tone: 'err' }),

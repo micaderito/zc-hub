@@ -114,6 +114,7 @@
                 <zc-pair-row
                   [pair]="pair"
                   [packName]="getPairPackName(pair)"
+                  [depositoStock]="getPairDepositoStock(pair)"
                   [stockML]="getDisplayStock(pair, 'ml')"
                   [stockTN]="getDisplayStock(pair, 'tn')"
                   [priceML]="getPairPrices(pair).priceML"
@@ -186,6 +187,7 @@
                 <zc-pair-card
                   [pair]="pair"
                   [packName]="getPairPackName(pair)"
+                  [depositoStock]="getPairDepositoStock(pair)"
                   [hasAlert]="pairHasAlert(pair)"
                   [supplierLabel]="pairSupplierLabel(pair)"
                   [selectable]="!session.isReadOnly() && !!pairSku(pair)"
@@ -261,6 +263,7 @@
       [pending]="isPairPending(pair)"
       [stockQueued]="isPairStockQueued(pair)"
       [packName]="getPairPackName(pair)"
+      [depositoStock]="getPairDepositoStock(pair)"
       [supplierLabel]="pairSupplierLabel(pair)"
       [hasAlert]="pairHasAlert(pair)"
       (closed)="phoneOpenId.set(null)"

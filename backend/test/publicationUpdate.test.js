@@ -426,6 +426,31 @@ test('TN: agregar variante adopta una existente por SKU; crear producto adopta u
   assert.deepEqual(callsOf('tn.createProductImage').map((c) => c[2].src), ['https://tn/50.jpg'], 'le completa la foto (que estaba en otro producto de TN)');
 });
 
+test('TN: reintentar agregar una variante que ya existe sin foto le completa la foto elegida', async () => {
+  const v = { id: 'v9', sku: 'ROJ', values: ['Rojo'], stock: 1, tn: { price: 10, imageIds: ['tn-51'] }, ml: {} };
+  const { reports } = await run('tn', payload([op('tn', 5, 'add_variant:v9', { variant: v })]));
+  assert.equal(reports[0].status, 'ok');
+  assert.equal(reports[0].externalId, '501');
+  assert.equal(callsOf('tn.createVariant').length, 0, 'no se duplica');
+  assert.deepEqual(callsOf('tn.updateVariantImage').map((c) => [c[1], c[2], c[3]]), [['5', '501', 51]]);
+});
+
+test('TN: reintentar agregar una variante que ya tiene foto no la pisa', async () => {
+  state.products[5].variants[0].image_id = 50;
+  const v = { id: 'v9', sku: 'ROJ', values: ['Rojo'], stock: 1, tn: { price: 10, imageIds: ['tn-51'] }, ml: {} };
+  const { reports } = await run('tn', payload([op('tn', 5, 'add_variant:v9', { variant: v })]));
+  assert.equal(reports[0].status, 'ok');
+  assert.equal(callsOf('tn.updateVariantImage').length, 0);
+});
+
+test('ML: reintentar agregar una variación que ya existe no falla aunque la variante tenga foto de TN', async () => {
+  const v = { id: 'v9', sku: 'AZU', values: ['Azul'], stock: 4, ml: { price: 5000, pictureIds: [] }, tn: { imageIds: ['tn-51'] } };
+  const { reports } = await run('ml', payload([op('ml', 'MLA1', 'add_variation:v9', { variant: v })]));
+  assert.equal(reports[0].status, 'ok', reports[0].detail);
+  assert.equal(reports[0].externalId, '12');
+  assert.equal(callsOf('tn.updateVariantImage').length, 0, 'una operación de ML no toca TN');
+});
+
 test('sin token del canal, todas sus operaciones quedan con error y explicación', async () => {
   const mod = await import('../src/store.js');
   const saved = mod.tokens.tiendanube.access_token;

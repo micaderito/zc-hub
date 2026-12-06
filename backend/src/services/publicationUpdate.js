@@ -561,12 +561,8 @@ async function runMlOp(ctx, op) {
       let item = await ctx.item(itemId, { fresh: true });
       // Sin SKU no hay cómo reconocer una ya creada (se adoptaría cualquiera sin SKU).
       const existing = v.sku ? (item.variations || []).find((x) => attrText(x.attributes, 'SELLER_SKU') === v.sku) : null;
-      if (existing) {
-        // Un intento anterior la creó pero se cortó antes de la foto: se completa.
-        const photo = (v.tn?.imageIds || [])[0];
-        if (photo && existing.image_id == null) await setTnVariantImage(ctx, productId, existing.id, photo);
-        return { externalId: String(existing.id), detail: 'Ya existía: se usó la que estaba' };
-      }
+      // En ML las fotos viajan en el mismo POST de la variación: no hay nada que completar.
+      if (existing) return { externalId: String(existing.id), detail: 'Ya existía: se usó la que estaba' };
       // Las fotos de la variación tienen que estar en el ítem antes de referenciarlas.
       const pictureIds = [];
       for (const id of v.ml.pictureIds || []) pictureIds.push(await ctx.pictureId(id));
@@ -861,7 +857,12 @@ async function runTnOp(ctx, op) {
       const v = p.variant;
       const product = await ctx.product(productId, { fresh: true });
       const existing = v.sku ? (product.variants || []).find((x) => String(x.sku || '').trim() === v.sku) : null;
-      if (existing) return { externalId: String(existing.id), detail: 'Ya existía: se usó la que estaba' };
+      if (existing) {
+        // Un intento anterior la creó pero se cortó antes de la foto: se completa.
+        const photo = (v.tn?.imageIds || [])[0];
+        if (photo && existing.image_id == null) await setTnVariantImage(ctx, productId, String(existing.id), photo);
+        return { externalId: String(existing.id), detail: 'Ya existía: se usó la que estaba' };
+      }
       const created = await tn.createVariant(ctx.token, ctx.storeId, productId, {
         ...tnVariantBody(d, v),
         values: (v.values || []).map((value) => ({ es: value })),

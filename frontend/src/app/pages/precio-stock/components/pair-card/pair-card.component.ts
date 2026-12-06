@@ -25,6 +25,8 @@ export class PairCardComponent {
   readonly pair = input.required<{ ml: MlRow; tn: TnRow; sku?: string }>();
   /** Nombre del pack al que pertenece el SKU del par, si alguno (ver Productos → Packs). */
   readonly packName = input<string | null>(null);
+  /** Unidades guardadas en el depósito Marañón (0 = no se muestra el chip). */
+  readonly depositoStock = input(0);
   readonly prices = input.required<PairPrices>();
   readonly displayStockML = input.required<number>();
   readonly displayStockTN = input.required<number>();

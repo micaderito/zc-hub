@@ -98,11 +98,11 @@
     <span sheet-lead class="ch big" [class.ml]="p.channel === 'ml'" [class.tn]="p.channel === 'tn'">{{ p.channel === 'ml' ? 'ML' : 'TN' }}</span>
 
     <div class="dp-facts">
-      <div class="dp-fact" [class.err]="p.bucket === 'overdue'"><small>Despachar</small><b>{{ when(p) }}</b></div>
-      <div class="dp-fact"><small>Compró</small><b>{{ purchased(p) ?? '—' }}</b></div>
+      <div class="dp-fact" [class.err]="p.bucket === 'overdue'" [class.wide]="!shippingLabel(p)"><small>Despachar</small><b>{{ when(p) }}</b></div>
       @if (shippingLabel(p); as sl) {
-        <div class="dp-fact wide"><small>Envío</small><b>{{ sl }}</b></div>
+        <div class="dp-fact"><small>Envío</small><b>{{ sl }}</b></div>
       }
+      <div class="dp-fact wide dp-bought"><small><i class="ti ti-shopping-cart" aria-hidden="true"></i> Fecha y hora de la compra</small><b>{{ purchased(p) ?? 'sin dato' }}</b></div>
     </div>
 
     @if (p.notes?.length) {

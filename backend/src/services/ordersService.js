@@ -79,7 +79,7 @@ export function resolvePackCode(pack, packCodeById, skuCodeBySku) {
  * variante (`39000-CORAZONES`) ni un código con guion como `PC-7` cuentan: son UN producto.
  */
 export function isMultiCode(code) {
-  const parts = String(code ?? '').split(/[/\-]/).map((s) => s.trim()).filter(Boolean);
+  const parts = String(code ?? '').split(/[/-]/).map((s) => s.trim()).filter(Boolean);
   return parts.length > 1 && /\d$/.test(parts[0]) && parts.slice(1).every((p) => /^\d+$/.test(p));
 }
 

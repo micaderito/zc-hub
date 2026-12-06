@@ -975,7 +975,7 @@ test('cancelPublishJob: cancela pending/processing/error (rowCount>0 → true); 
 
 test('finishPublishJob: no revive un job cancelado (WHERE status <> cancelled)', async () => {
   const calls = [];
-  state.responder = (sql, params) => { calls.push(sql); return { rowCount: 1 }; };
+  state.responder = (sql) => { calls.push(sql); return { rowCount: 1 }; };
   await db.finishPublishJob('j1', 'error', 'boom');
   assert.match(calls[0], /status <> 'cancelled'/);
 });
