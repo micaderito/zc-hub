@@ -1,0 +1,69 @@
+<div class="fsd-backdrop" (click)="closed.emit()">
+  <div class="fsd-card" (click)="$event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="fsd-title">
+    <header>
+      <h2 id="fsd-title"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Repartir stock con Full</h2>
+      @if (productName()) { <p class="fsd-product">{{ productName() }}</p> }
+      <p>Cuánto vende la <b>publi Full</b> (lo que vas a mandar) y cuánto la <b>publi normal y Tienda Nube</b>, que siguen sincronizadas.</p>
+    </header>
+
+    <div class="fsd-mode" role="radiogroup" aria-label="Cómo cambiar el stock">
+      <button type="button" role="radio" [attr.aria-checked]="mode() === 'split'" [class.on]="mode() === 'split'" (click)="setMode('split')">
+        <i class="ti ti-arrows-left-right" aria-hidden="true"></i> Repartir lo que hay
+      </button>
+      <button type="button" role="radio" [attr.aria-checked]="mode() === 'manual'" [class.on]="mode() === 'manual'" (click)="setMode('manual')">
+        <i class="ti ti-pencil" aria-hidden="true"></i> Cargar a mano
+      </button>
+    </div>
+    <p class="fsd-hint">
+      @if (mode() === 'split') { El total no cambia: lo que le sacás a la Full pasa a la normal y TN, y al revés. }
+      @else { Los dos números libres, para cuando cambió el stock real (contaste de nuevo, se rompió algo). }
+    </p>
+
+    <ul class="fsd-rows">
+      @for (x of rows(); track x.r.sku) {
+        <li [class.bad]="x.invalid">
+          <div class="fsd-name">
+            <b>{{ label(x.r) }}</b> <code>{{ x.r.fullSku }}</code>
+            @if (mode() === 'split') { <span class="fsd-total">total {{ x.total }}</span> }
+          </div>
+          <div class="fsd-side">
+            <small>Publi Full</small>
+            <div class="fsd-stepper">
+              <button type="button" (click)="step(x.r, 'full', -1)" [disabled]="x.full <= 0" aria-label="Uno menos en la publi Full">−</button>
+              <input type="number" inputmode="numeric" min="0" [value]="x.full" (change)="setFull(x.r, $any($event.target).value)" aria-label="Stock de la publi Full" />
+              <button type="button" (click)="step(x.r, 'full', 1)" [disabled]="mode() === 'split' && x.shared <= 0" aria-label="Uno más en la publi Full">+</button>
+            </div>
+            <span class="fsd-was">hoy {{ x.r.full.stock }}</span>
+          </div>
+          <div class="fsd-side">
+            <small>Normal + TN</small>
+            <div class="fsd-stepper">
+              <button type="button" (click)="step(x.r, 'shared', -1)" [disabled]="x.shared <= 0" aria-label="Uno menos en la normal y TN">−</button>
+              <input type="number" inputmode="numeric" min="0" [value]="x.shared" (change)="setShared(x.r, $any($event.target).value)" aria-label="Stock de la publi normal y Tienda Nube" />
+              <button type="button" (click)="step(x.r, 'shared', 1)" [disabled]="mode() === 'split' && x.full <= 0" aria-label="Uno más en la normal y TN">+</button>
+            </div>
+            <span class="fsd-was">hoy {{ x.sharedNow }}@if (desync(x.r)) { · ML {{ x.r.normal!.stock }} / TN {{ x.r.tn!.stock }} }</span>
+          </div>
+          @if (desync(x.r)) {
+            <p class="fsd-note">La publi normal y TN no coinciden: al guardar quedan las dos en {{ x.shared }}.</p>
+          }
+          @if (x.full === 0 && x.r.full.stock > 0) {
+            <p class="fsd-warn"><i class="ti ti-alert-triangle" aria-hidden="true"></i> Con 0, ML pausa la publi Full hasta que tenga stock.</p>
+          }
+        </li>
+      }
+    </ul>
+
+    @if (anyMarked()) {
+      <p class="fsd-note"><i class="ti ti-info-circle" aria-hidden="true"></i> Mercado Libre ya la marcó para Full (armaste el envío). Hasta que retiren la mercadería se puede cambiar; si ya la tienen en su depósito, ML rechaza el cambio y la Cola ML lo avisa. Acordate de cambiar también las unidades del envío en Mercado Libre.</p>
+    }
+    @if (error()) { <p class="fsd-error" role="alert">{{ error() }}</p> }
+
+    <footer>
+      <button type="button" class="zc-btn" (click)="closed.emit()">Cancelar</button>
+      <button type="button" class="zc-btn primary" [disabled]="saving() || invalid() || !anyChanged()" (click)="save()">
+        {{ saving() ? 'Guardando…' : 'Guardar' }}
+      </button>
+    </footer>
+  </div>
+</div>

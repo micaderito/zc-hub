@@ -29,6 +29,8 @@ import { ProductHistoryDialogComponent } from './components/product-history-dial
 import { PacksTabComponent } from './components/packs-tab/packs-tab.component';
 import { PacksService } from '../../core/services/packs.service';
 import { DepositoService } from '../../core/services/deposito.service';
+import { HubFullReserve, HubProductsService } from '../../core/services/hub-products.service';
+import { FullSplitDialogComponent } from '../../shared/components/full-split-dialog/full-split-dialog.component';
 import { AlertsService, ALERTS_RULES_QUERY_KEY } from '../../core/services/alerts.service';
 import { PRODUCT_SUPPLIERS_QUERY_KEY, PricingService, SkuSupplierInfo } from '../../core/services/pricing.service';
 import { SessionService } from '../../core/services/session.service';
@@ -36,6 +38,9 @@ import { ProductSupplierDialogComponent, supplierChipLabel } from '../../shared/
 
 const PAGE_SIZE = 25;
 const ANALYSIS_BASE_KEY = ['conflicts', 'analysis'] as const;
+const FULL_RESERVES_QUERY_KEY = ['hub-products', 'full-reserves'];
+
+type FullReserveWithKey = HubFullReserve & { key: string; productName: string };
 
 type SubTab = 'stock' | 'packs';
 
@@ -50,7 +55,7 @@ const parsePage = (v: string | null): number => Math.max(1, Math.floor(Number(v)
 @Component({
   selector: 'app-precio-stock',
   standalone: true,
-  imports: [RouterLink, CurrencyPipe, SearchBarComponent, PaginationComponent, ConfirmDialogComponent, TabsComponent, ProductFiltersComponent, PairCardComponent, ProductHistoryDialogComponent, PacksTabComponent, ProductSupplierDialogComponent, PairRowComponent, PairSheetComponent, PhoneFiltersComponent],
+  imports: [RouterLink, CurrencyPipe, SearchBarComponent, PaginationComponent, ConfirmDialogComponent, TabsComponent, ProductFiltersComponent, PairCardComponent, ProductHistoryDialogComponent, PacksTabComponent, ProductSupplierDialogComponent, PairRowComponent, PairSheetComponent, PhoneFiltersComponent, FullSplitDialogComponent],
   templateUrl: './precio-stock.component.html',
   styleUrl: './precio-stock.component.scss'
 })
@@ -59,6 +64,7 @@ export class PrecioStockComponent {
   private readonly packsSvc = inject(PacksService);
   private readonly alertsSvc = inject(AlertsService);
   private readonly depositoSvc = inject(DepositoService);
+  private readonly hubSvc = inject(HubProductsService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -215,6 +221,48 @@ export class PrecioStockComponent {
   getPairDepositoStock(pair: { ml: MlRow; tn: TnRow; sku?: string }): number {
     const sku = pair.sku || pair.ml.sku || pair.tn.sku;
     return sku ? (this.depositoBySku().get(sku) ?? 0) : 0;
+  }
+
+  /**
+   * Publis Full con reserva propia (las que pasaron por "Pasar a Full"), para el chip "Full N" de
+   * cada par y el diálogo "Repartir stock con Full". Lee la foto del catálogo (no le pega a ML/TN).
+   */
+  readonly fullReservesQuery = injectQuery(() => ({
+    queryKey: FULL_RESERVES_QUERY_KEY,
+    queryFn: () => this.hubSvc.listFullReserves(),
+    staleTime: 60 * 1000,
+  }));
+
+  private readonly fullBySku = computed(() => {
+    const idx = new Map<string, FullReserveWithKey>();
+    for (const r of this.fullReservesQuery.data()?.reserves ?? []) idx.set(r.sku, r);
+    return idx;
+  });
+
+  getPairFull(pair: { ml: MlRow; tn: TnRow; sku?: string }): FullReserveWithKey | null {
+    const sku = pair.sku || pair.ml.sku || pair.tn.sku;
+    return sku ? (this.fullBySku().get(sku) ?? null) : null;
+  }
+
+  /** Reserva abierta en "Repartir stock con Full". */
+  readonly fullSplit = signal<FullReserveWithKey | null>(null);
+  readonly fullNotice = signal<string | null>(null);
+
+  openFullSplit(pair: { ml: MlRow; tn: TnRow; sku?: string }): void {
+    const r = this.getPairFull(pair);
+    if (r) this.fullSplit.set(r);
+  }
+
+  /** Guardó el reparto: la Cola ML tarda unos segundos, así que se relee ahora y de nuevo en 5 s. */
+  onFullSplitDone(message: string): void {
+    this.fullSplit.set(null);
+    this.fullNotice.set(`${message} Mercado Libre se actualiza en unos segundos (Cola ML).`);
+    const refresh = () => {
+      void this.queryClient.invalidateQueries({ queryKey: FULL_RESERVES_QUERY_KEY });
+      void this.queryClient.invalidateQueries({ queryKey: [...ANALYSIS_BASE_KEY] });
+    };
+    refresh();
+    setTimeout(refresh, 5000);
   }
 
   /** SKUs con una regla de alerta configurada, para pintar la campanita de la cabecera del par. */

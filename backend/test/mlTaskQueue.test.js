@@ -203,6 +203,18 @@ test('stock_ml_set: fila -FULL ya en Full → falla; en preparación (sin marca 
   assert.equal(dbState.statusUpdates[0].status, 'done');
 });
 
+test('stock_ml_set: fila -FULL con la marca de ML, desde la reserva (fullReserve) → se intenta y decide ML', async () => {
+  patchState.mlSnapshotRow = { stock: 12, price: null, sku: '39000-FULL', full: true };
+  const ctx = JSON.stringify({ sku: '39000-FULL', fullReserve: true });
+  await mlTaskQueue.processTask({ id: 12, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 5, contextJson: ctx, attempts: 0 });
+  assert.equal(dbState.statusUpdates[0].status, 'done');
+  dbState.statusUpdates = [];
+  mlState.updateStockResult = false;
+  await mlTaskQueue.processTask({ id: 13, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 5, contextJson: ctx, attempts: 0 });
+  assert.equal(dbState.statusUpdates[0].status, 'failed');
+  assert.match(dbState.statusUpdates[0].err, /no dejó cambiar el stock de la publi Full/);
+});
+
 // ─── processTask: stock_ml_set ─────────────────────────────────────────────
 
 test('stock_ml_set: fija el valor absoluto (no depende del stock previo) → done y parcha el snapshot', async () => {

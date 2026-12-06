@@ -19,8 +19,7 @@ describe('FullReservesComponent', () => {
   const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
 
   beforeEach(async () => {
-    hub = jasmine.createSpyObj('HubProductsService', ['moveFull', 'sentFull']);
-    hub.moveFull.and.resolveTo({ ok: true });
+    hub = jasmine.createSpyObj('HubProductsService', ['sentFull', 'splitFull']);
     hub.sentFull.and.resolveTo({ ok: true });
     await TestBed.configureTestingModule({
       imports: [FullReservesComponent],
@@ -45,15 +44,22 @@ describe('FullReservesComponent', () => {
     expect(text()).toContain('ML la pausa');
   });
 
-  it('pasar unidades llama al backend con el signo según la dirección y avisa', async () => {
+  it('"Repartir stock…" abre el diálogo y, al guardar, lo cierra y avisa', () => {
     const changed = jasmine.createSpy('changed');
     c.changed.subscribe(changed);
-    c.setQty(reserve(), 2);
-    await c.move(reserve(), 1);
-    expect(hub.moveFull).toHaveBeenCalledWith('ml:MLA1', '39000', 2);
-    await c.move(reserve(), -1);
-    expect(hub.moveFull).toHaveBeenCalledWith('ml:MLA1', '39000', -2);
-    expect(changed).toHaveBeenCalledTimes(2);
+    expect(text()).toContain('Repartir stock');
+    c.splitOpen.set(true);
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelector('zc-full-split-dialog')).not.toBeNull();
+    c.onSplitDone('Listo');
+    expect(c.splitOpen()).toBeFalse();
+    expect(changed).toHaveBeenCalledWith('Listo');
+  });
+
+  it('con la marca de ML (envío armado) la reserva sigue y lo dice', () => {
+    fixture.componentRef.setInput('reserves', [reserve({ mlMarked: true })]);
+    fixture.detectChanges();
+    expect(text()).toContain('envío armado en ML');
   });
 
   it('"Mandé unidades a Full" arranca con la reserva, calcula el efecto y no deja pasar lo que no alcanza', async () => {

@@ -2,12 +2,13 @@ import { ChangeDetectionStrategy, Component, computed, inject, input, output, si
 import { HttpErrorResponse } from '@angular/common/http';
 import { HubFullReserve, HubProductsService } from '../../../core/services/hub-products.service';
 import { CanWriteDirective } from '../../../shared/directives/can-write.directive';
+import { FullSplitDialogComponent } from '../../../shared/components/full-split-dialog/full-split-dialog.component';
 
 /**
  * Publi Full en preparación (hasta que ML se lleva la mercadería): la RESERVA de la publi Full
  * (solo la vende ella) al lado del stock compartido de la copia + Tienda Nube.
- * - "Pasar unidades" mueve stock entre las dos sin cambiar el total (la Full es la que más vende y
- *   si llega a 0 ML la pausa).
+ * - "Repartir stock" (`zc-full-split-dialog`) cambia cuánto va a cada lado: repartiendo el total o
+ *   cargando los dos a mano.
  * - "Mandé unidades a Full" se usa el día del retiro: la reserva queda en 0 y lo que no se mandó
  *   vuelve a la copia + TN (o lo que se mandó de más sale de ahí).
  * Diseño: docs/plans/2026-12-01-ml-full-design.md.
@@ -16,7 +17,7 @@ import { CanWriteDirective } from '../../../shared/directives/can-write.directiv
   selector: 'zc-full-reserves',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CanWriteDirective],
+  imports: [CanWriteDirective, FullSplitDialogComponent],
   templateUrl: './full-reserves.component.html',
   styleUrl: './full-reserves.component.scss',
 })
@@ -28,9 +29,7 @@ export class FullReservesComponent {
   /** Se escribió algo: el padre relee el detalle (la foto se actualiza al terminar la Cola ML). */
   readonly changed = output<string>();
 
-  /** Cuántas unidades pasar, por SKU (el +/− de cada fila). */
-  readonly moveQty = signal<Partial<Record<string, number>>>({});
-  readonly busy = signal<string | null>(null);
+  readonly splitOpen = signal(false);
   readonly error = signal<string | null>(null);
 
   // ── "Mandé unidades a Full" ──
@@ -57,30 +56,9 @@ export class FullReservesComponent {
     return Number.isFinite(v) ? v : 0;
   }
 
-  qty(r: HubFullReserve): number {
-    return this.moveQty()[r.sku] ?? 1;
-  }
-
-  setQty(r: HubFullReserve, raw: string | number): void {
-    const n = Math.max(1, Math.floor(Number(raw) || 1));
-    this.moveQty.update((m) => ({ ...m, [r.sku]: n }));
-  }
-
-  /** dir = +1: de la copia a la Full; −1: de la Full a la copia. */
-  async move(r: HubFullReserve, dir: 1 | -1): Promise<void> {
-    const q = this.qty(r) * dir;
-    this.busy.set(r.sku);
-    this.error.set(null);
-    try {
-      await this.hub.moveFull(this.productKey(), r.sku, q);
-      this.changed.emit(dir > 0
-        ? `Listo: ${Math.abs(q)} de ${this.label(r)} pasaron a la publi Full.`
-        : `Listo: ${Math.abs(q)} de ${this.label(r)} volvieron a la publi normal y Tienda Nube.`);
-    } catch (e) {
-      this.error.set(this.message(e, 'No se pudo pasar el stock. Probá de nuevo.'));
-    } finally {
-      this.busy.set(null);
-    }
+  onSplitDone(message: string): void {
+    this.splitOpen.set(false);
+    this.changed.emit(message);
   }
 
   openSent(): void {

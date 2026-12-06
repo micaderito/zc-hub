@@ -1,27 +1,22 @@
 <section class="fr zc-card" aria-labelledby="fr-title">
   <header class="fr-head">
     <h3 id="fr-title"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Publi Full en preparación</h3>
-    <button *zcCanWrite type="button" class="zc-btn small" (click)="openSent()"><i class="ti ti-truck-delivery"></i> Mandé unidades a Full…</button>
+    <div class="fr-actions" *zcCanWrite>
+      <button type="button" class="zc-btn small" (click)="splitOpen.set(true)"><i class="ti ti-arrows-left-right" aria-hidden="true"></i> Repartir stock…</button>
+      <button type="button" class="zc-btn small" (click)="openSent()"><i class="ti ti-truck-delivery" aria-hidden="true"></i> Mandé unidades a Full…</button>
+    </div>
   </header>
   <p class="fr-note">Hasta que ML se lleve la mercadería, la publi Full vende solo su <b>reserva</b>; la publi normal y Tienda Nube comparten el resto.</p>
 
   <ul class="fr-rows">
     @for (r of reserves(); track r.sku) {
       <li class="fr-row">
-        <div class="fr-name"><b>{{ label(r) }}</b> <code>{{ r.fullSku }}</code></div>
+        <div class="fr-name">
+          <b>{{ label(r) }}</b> <code>{{ r.fullSku }}</code>
+          @if (r.mlMarked) { <span class="fr-marked" title="Se armó el envío a Full en Mercado Libre. Hasta que retiren la mercadería, la reserva se puede cambiar.">envío armado en ML</span> }
+        </div>
         <div class="fr-num" [class.low]="r.full.stock <= 1"><small>Reserva Full</small><b>{{ r.full.stock }}</b></div>
         <div class="fr-num"><small>Normal + TN</small><b>{{ shared(r) }}</b></div>
-        <div class="fr-move" *zcCanWrite>
-          <button type="button" class="zc-btn small" [disabled]="busy() === r.sku || r.full.stock < qty(r)" (click)="move(r, -1)"
-                  [attr.aria-label]="'Pasar ' + qty(r) + ' de la publi Full a la normal'" title="A la publi normal y TN">
-            <i class="ti ti-arrow-right" aria-hidden="true"></i> A la normal
-          </button>
-          <input type="number" inputmode="numeric" min="1" [value]="qty(r)" (change)="setQty(r, $any($event.target).value)" aria-label="Unidades a pasar" />
-          <button type="button" class="zc-btn small" [disabled]="busy() === r.sku || shared(r) < qty(r)" (click)="move(r, 1)"
-                  [attr.aria-label]="'Pasar ' + qty(r) + ' de la normal a la publi Full'" title="A la publi Full">
-            <i class="ti ti-arrow-left" aria-hidden="true"></i> A la Full
-          </button>
-        </div>
         @if (r.full.stock <= 1) {
           <p class="fr-warn"><i class="ti ti-alert-triangle" aria-hidden="true"></i> A la publi Full le {{ r.full.stock === 1 ? 'queda 1 unidad' : 'quedan 0' }}: si se queda sin stock, ML la pausa antes del retiro.</p>
         }
@@ -30,6 +25,10 @@
   </ul>
   @if (error() && !sentOpen()) { <p class="fr-error" role="alert">{{ error() }}</p> }
 </section>
+
+@if (splitOpen()) {
+  <zc-full-split-dialog [productKey]="productKey()" [reserves]="reserves()" (done)="onSplitDone($event)" (closed)="splitOpen.set(false)" />
+}
 
 @if (sentOpen()) {
   <div class="fr-backdrop" (click)="sentOpen.set(false)">

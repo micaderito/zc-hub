@@ -2,6 +2,7 @@ import { ComponentFixture, TestBed, fakeAsync, tick, flush } from '@angular/core
 import { of, throwError, Subject } from 'rxjs';
 import { provideRouter, Router } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
+import { HubProductsService } from '../../core/services/hub-products.service';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideTanStackQuery, QueryClient } from '@tanstack/angular-query-experimental';
 import { PrecioStockComponent } from './precio-stock.component';
@@ -196,6 +197,31 @@ describe('PrecioStockComponent', () => {
     await fixture.whenStable();
     fixture.detectChanges();
   }
+
+  describe('publi Full', () => {
+    it('muestra el chip "Full N" en el par y abre "Repartir stock con Full"', async () => {
+      const hub = jasmine.createSpyObj('HubProductsService', ['listFullReserves', 'splitFull']);
+      hub.listFullReserves.and.resolveTo({ reserves: [{
+        key: 'ml:MLA9', productName: 'Repuesto', sku: 'SKU2', fullSku: 'SKU2-FULL', name: null, mlMarked: true,
+        full: { itemId: 'MLA9', variationId: null, stock: 12 },
+        normal: { itemId: 'MLA2', variationId: 'V1', stock: 5 },
+        tn: { productId: 2, variantId: 22, stock: 3 },
+      }] });
+      TestBed.overrideProvider(HubProductsService, { useValue: hub });
+      await createAndLoad();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const chip = (fixture.nativeElement as HTMLElement).querySelector('.full-chip') as HTMLButtonElement | null;
+      expect(chip?.textContent).toContain('Full 12');
+      chip!.click();
+      fixture.detectChanges();
+      expect(component.fullSplit()?.key).toBe('ml:MLA9');
+      expect((fixture.nativeElement as HTMLElement).querySelector('zc-full-split-dialog')).not.toBeNull();
+      component.onFullSplitDone('Listo.');
+      expect(component.fullSplit()).toBeNull();
+      expect(component.fullNotice()).toContain('Listo.');
+    });
+  });
 
   describe('carga del análisis', () => {
     it('carga el análisis correctamente y expone los pares matcheados', async () => {

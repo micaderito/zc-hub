@@ -117,6 +117,11 @@ export interface HubFullReserve {
   sku: string;
   fullSku: string;
   name: string | null;
+  /**
+   * ML ya le puso su marca de Full (se armó el envío en ML). Hasta que retiren la mercadería la
+   * reserva se puede seguir cambiando; si ML ya la tiene en su depósito, rechaza el cambio.
+   */
+  mlMarked?: boolean;
   full: { itemId: string; variationId: string | null; stock: number };
   normal: { itemId: string; variationId: string | null; stock: number } | null;
   tn: { productId: number; variantId: number; stock: number } | null;
@@ -136,7 +141,7 @@ export interface HubProductDetail {
   hasFull?: boolean;
   fullStock?: number;
   edit?: HubOpenEdit | null;
-  /** Reservas de las publis Full en preparación (vacío si no hay o si ML ya las tiene en Full). */
+  /** Reservas de las publis Full del producto (stock propio de la Full vs. copia + TN). */
   fullReserves?: HubFullReserve[];
 }
 
@@ -271,6 +276,19 @@ export class HubProductsService {
   /** "Pasar unidades": qty > 0 de la copia + TN a la reserva de la publi Full; qty < 0 al revés. */
   moveFull(key: string, sku: string, qty: number): Promise<{ ok: boolean }> {
     return lastValueFrom(this.http.post<{ ok: boolean }>(`${this.api.baseUrl}/hub-products/${encodeURIComponent(key)}/full/move`, { sku, qty }));
+  }
+
+  /**
+   * "Repartir stock" con la publi Full: valores absolutos por SKU — `full` = reserva de la publi Full,
+   * `shared` = la copia y TN (quedan iguales). Sirve para repartir el total o corregir los dos a mano.
+   */
+  splitFull(key: string, variants: { sku: string; full: number; shared: number }[]): Promise<{ ok: boolean }> {
+    return lastValueFrom(this.http.post<{ ok: boolean }>(`${this.api.baseUrl}/hub-products/${encodeURIComponent(key)}/full/split`, { variants }));
+  }
+
+  /** Todas las reservas Full del catálogo, con el producto del hub de cada una (chip "Full" de Productos). */
+  listFullReserves(): Promise<{ reserves: (HubFullReserve & { key: string; productName: string })[] }> {
+    return lastValueFrom(this.http.get<{ reserves: (HubFullReserve & { key: string; productName: string })[] }>(`${this.api.baseUrl}/hub-products/full-reserves`));
   }
 
   /** "Mandé unidades a Full" (día del retiro): la reserva queda en 0 y la diferencia va/sale de la copia + TN. */
