@@ -201,3 +201,29 @@ test('reservas Full: el detalle las trae y move / sent escriben los dos lados', 
   assert.deepEqual((await sent.json()).summary, [{ sku: '39000', reserve: 3, units: 3, delta: 0 }]);
   assert.deepEqual(state.tasks.map((t) => [t.itemId, t.targetQty]), [['MLA1', 0], ['MLA2', 2]]);
 });
+
+test('reservas Full: split deja cada lado en el número elegido y /full-reserves las lista para Productos', async () => {
+  state.catalog = {
+    mlConnected: true, tnConnected: true, at: 1,
+    mlRows: [
+      { itemId: 'MLA1', variationId: null, title: 'Mármol', sku: '39000-FULL', stock: 12, format: 'simple', full: true },
+      { itemId: 'MLA2', variationId: null, title: 'Mármol', sku: '39000', stock: 3, format: 'simple' },
+    ],
+    tnRows: [{ productId: 7, variantId: 70, productName: 'Mármol', sku: '39000', stock: 3 }],
+  };
+  const list = await (await fetch(`${baseUrl}/full-reserves`)).json();
+  assert.equal(list.reserves.length, 1);
+  assert.equal(list.reserves[0].key, 'ml:MLA1');
+  assert.equal(list.reserves[0].mlMarked, true);
+
+  state.tasks = [];
+  state.tnStock = [];
+  const key = encodeURIComponent('ml:MLA1');
+  const r = await post(`/${key}/full/split`, { variants: [{ sku: '39000', full: 5, shared: 10 }] });
+  assert.equal(r.status, 200);
+  assert.deepEqual(state.tasks.map((t) => [t.itemId, t.targetQty]), [['MLA1', 5], ['MLA2', 10]]);
+  assert.deepEqual(state.tnStock.map((a) => [a[1], a[2]]), [[70, 10]]);
+
+  const bad = await post(`/${key}/full/split`, { variants: [{ sku: '39000', full: -2, shared: 1 }] });
+  assert.equal(bad.status, 400);
+});

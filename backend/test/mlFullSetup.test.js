@@ -1,7 +1,7 @@
 /** "Pasar a Full": sugerencia de reparto, armado del pedido y los pasos del job. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { suggestReserve, salesShare, planFullSetup, buildFullSetupPayload, fullSetupUnits, buildCopyBody, runFullSetup, fullReserves, planFullMove, planFullSent, applyFullWrites } from '../src/services/mlFullSetup.js';
+import { suggestReserve, salesShare, planFullSetup, buildFullSetupPayload, fullSetupUnits, buildCopyBody, runFullSetup, fullReserves, planFullMove, planFullSent, planFullSplit, applyFullWrites } from '../src/services/mlFullSetup.js';
 import { buildHubProducts } from '../src/services/hubProductsService.js';
 
 test('suggestReserve: por la parte de ventas, mitad sin datos, al menos 1 de cada lado', () => {
@@ -206,16 +206,39 @@ const preparedCatalog = (over = {}) => ({
   tnRows: [{ productId: 5, variantId: 50, sku: '39000', stock: over.tn ?? 2, productName: 'Mármol' }],
 });
 
-test('fullReserves: reserva de la Full vs. la copia + TN; una publi que ML ya tiene en Full no aparece', () => {
+test('fullReserves: reserva de la Full vs. la copia + TN; con la marca de ML sigue apareciendo (mlMarked)', () => {
   const [group] = buildHubProducts(preparedCatalog());
   assert.deepEqual(fullReserves(group), [{
-    sku: '39000', fullSku: '39000-FULL', name: 'Rosa',
+    sku: '39000', fullSku: '39000-FULL', name: 'Rosa', mlMarked: false,
     full: { itemId: 'MLA1', variationId: '10', stock: 3 },
     normal: { itemId: 'MLA2', variationId: null, stock: 2 },
     tn: { productId: 5, variantId: 50, stock: 2 },
   }]);
-  const [inFull] = buildHubProducts(preparedCatalog({ fullFlag: true }));
-  assert.deepEqual(fullReserves(inFull), []);
+  // ML marca la publi apenas se arma el envío a Full, días antes del retiro: la reserva se sigue
+  // pudiendo cambiar (incidente 2026-12-06).
+  const [marked] = buildHubProducts(preparedCatalog({ fullFlag: true }));
+  assert.equal(fullReserves(marked).length, 1);
+  assert.equal(fullReserves(marked)[0].mlMarked, true);
+});
+
+test('planFullSplit: valores absolutos; repartir o a mano, solo escribe lo que cambia', () => {
+  const [group] = buildHubProducts(preparedCatalog({ reserve: 12, normal: 3, tn: 3 }));
+  // Mandar menos: de 12 en la Full a 5, el resto a la copia + TN (total 15).
+  const split = planFullSplit(group, [{ sku: '39000', full: 5, shared: 10 }]);
+  assert.deepEqual(split.writes.map((w) => [w.channel, w.itemId ?? w.variantId, w.qty, !!w.fullReserve]), [
+    ['ml', 'MLA1', 5, true], ['ml', 'MLA2', 10, false], ['tn', 50, 10, false],
+  ]);
+  assert.deepEqual(split.summary, [{ sku: '39000', full: { before: 12, after: 5 }, shared: { before: 3, after: 10 } }]);
+  // A mano: solo la Full cambia.
+  const manual = planFullSplit(group, [{ sku: '39000', full: 8, shared: 3 }]);
+  assert.deepEqual(manual.writes.map((w) => [w.itemId ?? w.variantId, w.qty]), [['MLA1', 8]]);
+  // Copia y TN desparejas: las deja iguales.
+  const [desync] = buildHubProducts(preparedCatalog({ reserve: 4, normal: 3, tn: 2 }));
+  assert.deepEqual(planFullSplit(desync, [{ sku: '39000', full: 4, shared: 3 }]).writes.map((w) => [w.channel, w.qty]), [['tn', 3]]);
+  assert.throws(() => planFullSplit(group, [{ sku: '39000', full: -1, shared: 3 }]), /enteros/);
+  assert.throws(() => planFullSplit(group, [{ sku: '39000', full: 1.5, shared: 3 }]), /enteros/);
+  assert.throws(() => planFullSplit(group, [{ sku: '41000', full: 1, shared: 1 }]), /no tiene una publi Full/);
+  assert.throws(() => planFullSplit(group, []), /nada para guardar/);
 });
 
 test('planFullMove: pasa unidades sin cambiar el total y valida lo que hay', () => {
@@ -252,5 +275,7 @@ test('applyFullWrites: ML por la Cola (stock_ml_set con el SKU de cada publi), T
   assert.deepEqual(tasks.map((t) => [t.kind, t.itemId, t.targetQty, JSON.parse(t.contextJson).sku]), [
     ['stock_ml_set', 'MLA1', 4, '39000-FULL'], ['stock_ml_set', 'MLA2', 1, '39000'],
   ]);
+  assert.equal(JSON.parse(tasks[0].contextJson).fullReserve, true, 'la de la reserva va marcada');
+  assert.equal(JSON.parse(tasks[1].contextJson).fullReserve, undefined);
   assert.deepEqual(tn.map((a) => a.slice(0, 3)), [[5, 50, 1]]);
 });

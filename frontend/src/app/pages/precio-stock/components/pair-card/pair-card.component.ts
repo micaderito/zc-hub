@@ -27,6 +27,8 @@ export class PairCardComponent {
   readonly packName = input<string | null>(null);
   /** Unidades guardadas en el depósito Marañón (0 = no se muestra el chip). */
   readonly depositoStock = input(0);
+  /** Stock propio de la publi Full del SKU (`null` = no tiene publi Full con reserva). */
+  readonly fullStock = input<number | null>(null);
   readonly prices = input.required<PairPrices>();
   readonly displayStockML = input.required<number>();
   readonly displayStockTN = input.required<number>();
@@ -51,6 +53,8 @@ export class PairCardComponent {
   readonly syncStock = output<void>();
   readonly showHistory = output<void>();
   readonly editSupplier = output<void>();
+  /** Abrir "Repartir stock con Full". */
+  readonly editFull = output<void>();
   readonly selectToggle = output<void>();
 
   protected mlLabel = mlLabel;

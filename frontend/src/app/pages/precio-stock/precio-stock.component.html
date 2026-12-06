@@ -51,6 +51,9 @@
           <span>Actualizando {{ pendingUpdatesCount() }} producto{{ pendingUpdatesCount() !== 1 ? 's' : '' }}…</span>
         </div>
       }
+      @if (fullNotice()) {
+        <div class="alert ok" role="status">{{ fullNotice() }}</div>
+      }
       @if (saveError) {
         <div class="alert error">{{ saveError }}</div>
       }
@@ -115,6 +118,7 @@
                   [pair]="pair"
                   [packName]="getPairPackName(pair)"
                   [depositoStock]="getPairDepositoStock(pair)"
+                  [fullStock]="getPairFull(pair)?.full?.stock ?? null"
                   [stockML]="getDisplayStock(pair, 'ml')"
                   [stockTN]="getDisplayStock(pair, 'tn')"
                   [priceML]="getPairPrices(pair).priceML"
@@ -188,6 +192,8 @@
                   [pair]="pair"
                   [packName]="getPairPackName(pair)"
                   [depositoStock]="getPairDepositoStock(pair)"
+                  [fullStock]="getPairFull(pair)?.full?.stock ?? null"
+                  (editFull)="openFullSplit(pair)"
                   [hasAlert]="pairHasAlert(pair)"
                   [supplierLabel]="pairSupplierLabel(pair)"
                   [selectable]="!session.isReadOnly() && !!pairSku(pair)"
@@ -264,6 +270,7 @@
       [stockQueued]="isPairStockQueued(pair)"
       [packName]="getPairPackName(pair)"
       [depositoStock]="getPairDepositoStock(pair)"
+      [fullStock]="getPairFull(pair)?.full?.stock ?? null"
       [supplierLabel]="pairSupplierLabel(pair)"
       [hasAlert]="pairHasAlert(pair)"
       (closed)="phoneOpenId.set(null)"
@@ -271,7 +278,13 @@
       (updatePrices)="phoneOpenId.set(null); updatePrices(pair)"
       (showHistory)="phoneOpenId.set(null); openHistory(pair)"
       (editSupplier)="phoneOpenId.set(null); openSupplier(pair)"
+      (editFull)="phoneOpenId.set(null); openFullSplit(pair)"
     />
+  }
+
+  @if (fullSplit(); as fs) {
+    <zc-full-split-dialog [productKey]="fs.key" [productName]="fs.productName" [reserves]="[fs]"
+                          (done)="onFullSplitDone($event)" (closed)="fullSplit.set(null)" />
   }
 
   <!-- Historial del producto (ML y TN juntos, por SKU) -->
