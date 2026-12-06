@@ -268,6 +268,14 @@ test('getItems: los campos de attributes van con el prefijo body. de /items/bulk
   assert.equal(seen.searchParams.get('attributes'), 'body.id,body.pictures,body.variations');
 });
 
+test('getItems: si el body de /items/bulk no trae id, se toma el de la raíz', async () => {
+  state.responder = () => makeRes({
+    json: [{ id: 'MLA1', status_code: '200', body: { pictures: [{ id: 'P1' }] } }],
+  });
+  const items = await ml.getItems(TOKEN, ['MLA1']);
+  assert.deepEqual(items, [{ id: 'MLA1', pictures: [{ id: 'P1' }] }]);
+});
+
 test('getItems: acepta también el formato viejo con code', async () => {
   state.responder = () => makeRes({ json: [{ code: 200, body: { id: 'MLA1' } }] });
   const items = await ml.getItems(TOKEN, ['MLA1']);

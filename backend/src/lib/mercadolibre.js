@@ -245,9 +245,11 @@ const MULTIGET_MAX_IDS = 20;
  */
 export async function getItems(accessToken, ids, attributes) {
   const all = (ids || []).map((x) => String(x)).filter(Boolean);
-  const out = [];
-  for (let i = 0; i < all.length; i += MULTIGET_MAX_IDS) {
-    const chunk = all.slice(i, i + MULTIGET_MAX_IDS);
+  const chunks = [];
+  for (let i = 0; i < all.length; i += MULTIGET_MAX_IDS) chunks.push(all.slice(i, i + MULTIGET_MAX_IDS));
+  // Las tandas van en paralelo: el mlLimiter ya pone el tope de concurrencia y el espaciado, y así
+  // 2 tandas tardan lo que una sola en vez de sumarse.
+  const results = await Promise.all(chunks.map(async (chunk) => {
     const params = new URLSearchParams({ ids: chunk.join(',') });
     if (attributes) params.set('attributes', bulkAttributes(attributes));
     const res = await fetchWith429Retry(
@@ -258,11 +260,11 @@ export async function getItems(accessToken, ids, attributes) {
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       console.warn('[ML] getItems falló:', res.status, chunk.length, 'ids', body.slice(0, 300));
-      continue;
+      return [];
     }
-    out.push(...bulkItemBodies(await res.json().catch(() => null)));
-  }
-  return out;
+    return bulkItemBodies(await res.json().catch(() => null));
+  }));
+  return results.flat();
 }
 
 /** `id,price` → `body.id,body.price` (formato de `attributes` en `/items/bulk`). */
@@ -279,8 +281,10 @@ export function bulkAttributes(attributes) {
 export function bulkItemBodies(arr) {
   const out = [];
   for (const entry of Array.isArray(arr) ? arr : []) {
-    const status = entry?.status_code ?? entry?.code;
-    if (status === 200 && entry.body) out.push(entry.body);
+    const status = Number(entry?.status_code ?? entry?.code);
+    if (status !== 200 || !entry.body || typeof entry.body !== 'object') continue;
+    // En `/items/bulk` el id viene en la raíz del elemento; el body puede no traerlo.
+    out.push(entry.body.id || !entry.id ? entry.body : { ...entry.body, id: entry.id });
   }
   return out;
 }

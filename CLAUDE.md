@@ -855,6 +855,10 @@ ni de una tabla: son pocos pedidos por día y lo que importa es el estado de aho
   lo que ML no devolvió se pide una segunda vez, y si igual falta se usa la foto vencida. Si quedó
   algún producto sin foto, la caché de la lista dura 10 s en vez de 60. En el navegador,
   `zc-product-thumb` reintenta una vez una foto que no cargó y si no muestra el ícono de "sin foto".
+  **Todo sin foto tras pasar a `/items/bulk`** (2026-12-06): `getItems` pedía solo
+  `body.id,body.pictures,…` y los ítems volvían sin foto (log: `31 ítems … 31 sin foto`, sin ningún
+  error). Ahora Despachos pide el ítem entero (como el crawl, que anda) y `bulkItemBodies` toma el `id`
+  de la raíz si el body no lo trae.
 - **El "504 Gateway Timeout" de la consola era del service worker**, no de Railway: el SW de la PWA
   intercepta todos los GET y cambia cualquier `fetch` cortado por un 504 falso. Los pedidos a la API
   van con `ngsw-bypass` (`ngswBypassInterceptor`) y no pasan por el SW, así se ve el error real.
