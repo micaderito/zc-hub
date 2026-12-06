@@ -221,6 +221,50 @@ describe('PrecioStockComponent', () => {
       expect(component.fullSplit()).toBeNull();
       expect(component.fullNotice()).toContain('Listo.');
     });
+
+    it('al repartir, olvida el stock fijado por un "Sincronizar" anterior y pide las tareas de la cola', async () => {
+      const hub = jasmine.createSpyObj('HubProductsService', ['listFullReserves', 'splitFull']);
+      hub.listFullReserves.and.resolveTo({ reserves: [{
+        key: 'ml:MLA9', productName: 'Repuesto', sku: 'SKU2', fullSku: 'SKU2-FULL', name: null, mlMarked: false,
+        full: { itemId: 'MLA9', variationId: null, stock: 12 },
+        normal: { itemId: 'MLA2', variationId: 'V1', stock: 5 },
+        tn: { productId: 2, variantId: 22, stock: 3 },
+      }] });
+      TestBed.overrideProvider(HubProductsService, { useValue: hub });
+      await createAndLoad();
+      await fixture.whenStable();
+      const pair = component.analysis()!.matched.find((p) => p.sku === 'SKU2' || p.ml.sku === 'SKU2')!;
+      component.pairPrices.set(getPairId(pair), { priceML: 50, priceTN: 50, syncStock: 9 });
+      component.syncStock(pair);
+      expect(component.getDisplayStock(pair, 'ml')).toBe(9);
+
+      conflictsSpy.getActiveTasks.calls.reset();
+      component.openFullSplit(pair);
+      component.onFullSplitDone('Listo.');
+      expect(component.getDisplayStock(pair, 'ml')).toBe(5, 'vuelve a la foto del catálogo');
+      expect(conflictsSpy.getActiveTasks).toHaveBeenCalled();
+    });
+  });
+
+  describe('input "Sincronizar stock en ambos"', () => {
+    it('sigue al catálogo cuando el stock cambia, salvo que la usuaria haya escrito otro número', async () => {
+      await createAndLoad();
+      const [a, b] = component.analysis()!.matched;
+      const before = component.getPairPrices(a).syncStock;
+      component.getPairPrices(b).syncStock = 99; // la usuaria lo cambió a mano
+
+      const next = buildAnalysis();
+      next.matched = next.matched.map((p) => ({ ...p, ml: { ...p.ml, stock: (p.ml.stock ?? 0) + 20 }, tn: { ...p.tn, stock: (p.tn.stock ?? 0) + 20 } }));
+      conflictsSpy.getAnalysisPromise.and.returnValue(Promise.resolve(next));
+      await component.analysisQuery.refetch();
+      // TanStack avisa a los signals en un setTimeout (notifyManager).
+      await new Promise((r) => setTimeout(r, 10));
+      fixture.detectChanges();
+      expect(component.analysis()!.matched[0].ml.stock).toBe(30, 'recargó el catálogo');
+
+      expect(component.getPairPrices(a).syncStock).toBe(before + 20);
+      expect(component.getPairPrices(b).syncStock).toBe(99);
+    });
   });
 
   describe('carga del análisis', () => {

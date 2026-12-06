@@ -253,9 +253,23 @@ export class PrecioStockComponent {
     if (r) this.fullSplit.set(r);
   }
 
-  /** Guardó el reparto: la Cola ML tarda unos segundos, así que se relee ahora y de nuevo en 5 s. */
+  /**
+   * Guardó el reparto: TN ya cambió y ML va por la Cola (tarda unos segundos). Se piden las tareas
+   * activas para que el par diga "Actualizándose…" en vez de "Stock distinto", y cuando la tarea sale
+   * de la cola se relee el catálogo (ver el effect de `queuedStockKeys`). Un stock que quedó fijo de
+   * un "Sincronizar" anterior (`localOverrides`) ya no vale: lo nuevo viene de la foto.
+   */
   onFullSplitDone(message: string): void {
+    const sku = this.fullSplit()?.sku;
     this.fullSplit.set(null);
+    if (sku) {
+      const next = new Map(this.localOverrides());
+      for (const pair of this.analysis()?.matched ?? []) {
+        if ((pair.sku || pair.ml.sku || pair.tn.sku) === sku) next.delete(getPairId(pair));
+      }
+      this.localOverrides.set(next);
+    }
+    void this.activeTasksQuery.refetch();
     this.fullNotice.set(`${message} Mercado Libre se actualiza en unos segundos (Cola ML).`);
     const refresh = () => {
       void this.queryClient.invalidateQueries({ queryKey: FULL_RESERVES_QUERY_KEY });
@@ -505,7 +519,24 @@ export class PrecioStockComponent {
     effect(() => {
       if (this.analysis()) this.initPairPrices();
     });
+
+    // Una tarea de stock que sale de la cola (aplicada o fallada) cambió ML: se relee el catálogo y
+    // las reservas Full. "Sincronizar" tiene su propio polling; esto cubre "Repartir stock" y las
+    // tareas que nacieron en otra pantalla.
+    effect(() => {
+      const keys = this.queuedStockKeys();
+      const gone = [...this.lastQueuedStockKeys].some((k) => !keys.has(k));
+      this.lastQueuedStockKeys = keys;
+      if (gone) {
+        untracked(() => {
+          void this.queryClient.invalidateQueries({ queryKey: [...ANALYSIS_BASE_KEY] });
+          void this.queryClient.invalidateQueries({ queryKey: FULL_RESERVES_QUERY_KEY });
+        });
+      }
+    });
   }
+
+  private lastQueuedStockKeys = new Set<string>();
 
   async refreshAnalysis(): Promise<void> {
     if (this.refreshing()) return;
@@ -576,10 +607,22 @@ export class PrecioStockComponent {
     for (const id of this.pairIdsForPriceUpdate(pair, applyTnAll)) this.removePendingPair(id);
   }
 
+  /** Stock con el que se armó el input "Sincronizar stock" de cada par (el menor de los dos canales). */
+  private readonly syncStockBase = new Map<string, number>();
+
   private initPairPrices(): void {
     for (const pair of this.analysis()?.matched ?? []) {
       const id = getPairId(pair);
-      if (this.pairPrices.has(id)) continue;
+      const base = Math.min(pair.ml.stock ?? 0, pair.tn.stock ?? 0);
+      const prevBase = this.syncStockBase.get(id);
+      this.syncStockBase.set(id, base);
+      const cur = this.pairPrices.get(id);
+      if (cur) {
+        // El stock cambió (Repartir stock, una venta, un cambio en otra pantalla): el input sigue al
+        // catálogo, salvo que la usuaria ya haya escrito otro número.
+        if (prevBase !== undefined && prevBase !== base && cur.syncStock === prevBase) cur.syncStock = base;
+        continue;
+      }
       this.pairPrices.set(id, {
         priceML: pair.ml.price ?? 0,
         priceTN: pair.tn.price ?? 0,
