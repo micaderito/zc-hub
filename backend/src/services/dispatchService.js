@@ -532,7 +532,6 @@ async function mapLimit(list, limit, fn) {
 
 /** Fotos por ítem de ML (`{ at, value }`): solo lo que usa mlPicturesFor, para no guardar el ítem entero. */
 const itemPhotosMemo = new Map();
-const ITEM_PHOTOS_FIELDS = 'id,pictures,variations,secure_thumbnail';
 
 function slimItem(it) {
   return {
@@ -561,7 +560,10 @@ async function loadItemPhotos(token, itemIds, now) {
   const fromMemo = items.size;
   const requested = toFetch.length;
   for (let attempt = 0; attempt < 2 && toFetch.length; attempt++) {
-    const got = await ml.getItems(token, toFetch, ITEM_PHOTOS_FIELDS).catch((e) => {
+    // Sin `attributes`: con `/items/bulk` el filtro de campos dejaba los ítems sin foto (desde el
+    // 2026-12-05 todo salía "sin foto"). El crawl pide el ítem entero y anda; son pocos ítems y
+    // quedan 6 h en memoria, así que el peso extra no importa.
+    const got = await ml.getItems(token, toFetch).catch((e) => {
       console.warn('[Despachos] fotos ML:', e?.message);
       return [];
     });

@@ -279,8 +279,10 @@ export function bulkAttributes(attributes) {
 export function bulkItemBodies(arr) {
   const out = [];
   for (const entry of Array.isArray(arr) ? arr : []) {
-    const status = entry?.status_code ?? entry?.code;
-    if (status === 200 && entry.body) out.push(entry.body);
+    const status = Number(entry?.status_code ?? entry?.code);
+    if (status !== 200 || !entry.body || typeof entry.body !== 'object') continue;
+    // En `/items/bulk` el id viene en la raíz del elemento; el body puede no traerlo.
+    out.push(entry.body.id || !entry.id ? entry.body : { ...entry.body, id: entry.id });
   }
   return out;
 }
