@@ -155,6 +155,31 @@ test('runFullSetup: copia cada variante, renombra solo la que va a Full y repart
   assert.deepEqual(calls.tn, [[5, 50, 2], [5, 51, 7]]);
 });
 
+test('runFullSetup: la reserva de la original viaja como reserva Full (ML ya puede marcarla para Full)', async () => {
+  const { deps, calls } = fakeDeps();
+  await runFullSetup(payloadOf(), { token: 't', done: new Set(), report: async () => {} }, deps);
+  const ctxOf = (vid) => JSON.parse(calls.tasks.find((t) => t.kind === 'stock_ml_set' && t.variationId === vid).contextJson);
+  assert.equal(ctxOf('10').fullReserve, true, 'la que va a Full');
+  assert.equal(ctxOf('10').sku, '39000-FULL');
+  assert.equal(ctxOf('11').fullReserve, undefined, 'la que no va a Full sigue con su SKU');
+});
+
+test('runFullSetup: el reparto espera a la Cola ML y falla si ML no aplicó la reserva', async () => {
+  const { deps, calls } = fakeDeps();
+  deps.enqueueMlTask = async (t) => { calls.tasks.push(t); return calls.tasks.length; };
+  deps.getMlTaskStatus = async (id) => (calls.tasks[id - 1].variationId === '10'
+    ? { status: 'failed', attempts: 5, lastError: 'La publicación está en Full: su stock lo maneja Mercado Libre' }
+    : { status: 'done', attempts: 1 });
+  deps.mlTaskWaitMs = 50;
+  const reports = [];
+  const res = await runFullSetup(payloadOf(), { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r]) }, deps);
+  const stock = (sku) => reports.find(([k]) => k === `stock:${sku}`)[1];
+  assert.equal(stock('39000').status, 'error');
+  assert.match(stock('39000').detail, /Cola ML no pudo.*maneja Mercado Libre/);
+  assert.equal(stock('39001').status, 'ok');
+  assert.equal(res.ok, res.total - 1);
+});
+
 test('runFullSetup: una copia que ya existe se adopta (reintento) y lo hecho se saltea', async () => {
   const { deps, calls } = fakeDeps({ existing: { '39000': 'MLCOPY' } });
   const reports = [];

@@ -387,9 +387,31 @@ export function buildCopyBody(item, variation, { sku, stock, readOnly = new Set(
   return body;
 }
 
+const ML_TASK_MAX_ATTEMPTS = 5; // mismo tope que claimNextMlTask
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Espera a que la Cola ML aplique la tarea (hasta `deps.mlTaskWaitMs`, 45 s). Tira si la dio por
+ * fallada; si sigue en curso lo dice en el detalle. Sin `getMlTaskStatus` (tests viejos) no espera.
+ */
+async function waitQueuedStock(deps, taskId) {
+  if (!deps.getMlTaskStatus || taskId == null) return '';
+  const limit = deps.mlTaskWaitMs ?? 45_000;
+  const start = Date.now();
+  for (;;) {
+    const t = await deps.getMlTaskStatus(taskId);
+    if (!t || t.status === 'done') return '';
+    if (t.status !== 'pending' && Number(t.attempts) >= ML_TASK_MAX_ATTEMPTS) {
+      throw new Error(`La Cola ML no pudo aplicar la reserva (#${taskId})${t.lastError ? `: ${t.lastError}` : ''}. Se puede reintentar desde Cola ML.`);
+    }
+    if (Date.now() - start >= limit) return ` · sigue en la Cola ML (#${taskId}${t.lastError ? `, reintentando: ${t.lastError}` : ''})`;
+    await sleep(Math.min(1000, limit / 5));
+  }
+}
+
 /**
  * Corre el job. `ctx` = `{ token, report(unitKey, {status, externalId?, detail?}), done: Set<unitKey>, isCancelled() }`.
- * `deps` = `{ ml, isUserProductSeller, setTnStockManual, enqueueMlTask, patchMlSku, refreshMlItem, sellerId }`.
+ * `deps` = `{ ml, isUserProductSeller, setTnStockManual, enqueueMlTask, getMlTaskStatus?, patchMlSku, refreshMlItem, sellerId }`.
  * Devuelve `{ ok, total }`.
  */
 export async function runFullSetup(payload, ctx, deps) {
@@ -451,13 +473,16 @@ export async function runFullSetup(payload, ctx, deps) {
       } else if (step === 'stock') {
         // La original: su reserva (0 en una variante que no va a Full). Pasa por la Cola ML para
         // quedar en el historial. La copia ya se creó con su stock; TN se iguala a la copia.
-        await deps.enqueueMlTask({
+        // `fullReserve`: la original ya es `-FULL` y ML puede tener puesta su marca de Full (la pone
+        // apenas se la elige para un envío). Sin esto la Cola ML frenaba la reserva y la original se
+        // quedaba con todo su stock (incidente 2026-12-06: Negro quedó en 25 con reserva 12).
+        const taskId = await deps.enqueueMlTask({
           kind: 'stock_ml_set',
           itemId: v.itemId,
           variationId: v.variationId || null,
           targetQty: v.reserve,
           idempotencyKey: `stock_ml_set:${v.itemId}:${v.variationId || ''}`,
-          contextJson: JSON.stringify({ sku: v.full ? fullSkuOf(sku) : sku, productDisplay: 'Pasar a Full · reserva' }),
+          contextJson: JSON.stringify({ sku: v.full ? fullSkuOf(sku) : sku, productDisplay: 'Pasar a Full · reserva', ...(v.full ? { fullReserve: true } : {}) }),
         });
         const tn = payload.tn?.[sku];
         let tnDetail = 'sin TN';
@@ -466,7 +491,9 @@ export async function runFullSetup(payload, ctx, deps) {
           if (!accepted) throw new Error(`Tienda Nube no aceptó el stock ${v.copyStock} para ${sku}.`);
           tnDetail = `TN ${v.copyStock}`;
         }
-        await ctx.report(key, { status: 'ok', detail: `${v.full ? `Full ${v.reserve}` : 'Original 0'} · normal ${v.copyStock} · ${tnDetail}` });
+        // "ok" solo si la Cola ML aplicó la reserva: antes se daba por hecho al encolar.
+        const queued = await waitQueuedStock(deps, taskId);
+        await ctx.report(key, { status: 'ok', detail: `${v.full ? `Full ${v.reserve}` : 'Original 0'} · normal ${v.copyStock} · ${tnDetail}${queued}` });
       } else if (step === 'price') {
         // Precio de la publi Full (la clave lleva el itemId, no un SKU). Va por la Cola ML como
         // cualquier cambio manual de precio, así queda en el historial de precios.
