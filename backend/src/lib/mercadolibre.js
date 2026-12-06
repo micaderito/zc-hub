@@ -1015,21 +1015,6 @@ function variationAttributesWithSku(attrs, sku) {
   return [...attrs, skuAttr];
 }
 
-/** Extrae el SKU del vendedor (SELLER_SKU). No usar v.sku: puede ser el código universal (GTIN/EAN). */
-function getVariationSku(v) {
-  if (!v) return '';
-  const direct = (v.seller_sku || '').trim();
-  if (direct) return direct;
-  const idOrName = (a) => String(a.id || a.name || '').toUpperCase();
-  const valueOf = (a) => (a.value_name || a.value || '').trim();
-  const findSellerSku = (attrs) => {
-    if (!attrs?.length) return null;
-    const a = attrs.find(x => idOrName(x) === 'SELLER_SKU');
-    return a ? valueOf(a) : null;
-  };
-  return findSellerSku(v.attributes) || findSellerSku(v.attribute_combinations) || '';
-}
-
 /**
  * Actualizar solo el SKU de una variante. Enviamos:
  * - La variación a modificar: id + attributes (solo actualizamos SELLER_SKU en ese array).

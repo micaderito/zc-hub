@@ -22,7 +22,6 @@ import {
   computeMlPrice,
   computeTnPrices,
   mlNetReceived,
-  pickFixedFee,
   roundUp,
   DEFAULT_SETTINGS,
 } from '../src/lib/pricing.js';

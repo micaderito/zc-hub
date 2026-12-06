@@ -7,7 +7,7 @@ import { startMlTaskWorker } from './lib/mlTaskQueue.js';
 import { startPublishWorker } from './services/publishWorker.js';
 
 // Evitar que un rechazo no manejado o excepción no capturada tiren el proceso (Railway no reinicia por "segundo sync").
-process.on('unhandledRejection', (reason, promise) => {
+process.on('unhandledRejection', (reason) => {
   console.error('[unhandledRejection]', reason);
 });
 process.on('uncaughtException', (err) => {

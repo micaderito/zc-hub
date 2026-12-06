@@ -21,7 +21,7 @@
  */
 import { test, before, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { setResolutionFromAnalysis, addResolution, tokens } from '../src/store.js';
+import { setResolutionFromAnalysis, tokens } from '../src/store.js';
 
 const dbState = {
   syncEnabled: true,
