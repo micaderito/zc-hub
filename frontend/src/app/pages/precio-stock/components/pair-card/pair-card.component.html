@@ -15,7 +15,7 @@
       }
       @if (depositoStock() > 0) {
         <span class="pack-chip deposito-chip" title="{{ depositoStock() }} u. en el depósito Marañón">
-          <i class="ti ti-building-warehouse" aria-hidden="true"></i>{{ depositoStock() }}
+          <i class="ti ti-building-warehouse" aria-hidden="true"></i><span class="pack-chip-name">{{ depositoStock() }} en depósito</span>
         </span>
       }
       <!-- Proveedor (vigente + config de descuento). Click abre el selector; lectura solo lo ve. -->

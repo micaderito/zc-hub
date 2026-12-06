@@ -87,7 +87,7 @@ describe('PairCardComponent', () => {
     fixture.detectChanges();
     const chip = el.querySelector('.deposito-chip')!;
     expect(chip.querySelector('.ti-building-warehouse')).not.toBeNull();
-    expect(chip.textContent?.trim()).toBe('7');
+    expect(chip.textContent?.trim()).toBe('7 en depósito');
   });
 
   it('debería usar el SKU de ML como fallback cuando el par no tiene sku propio', () => {
