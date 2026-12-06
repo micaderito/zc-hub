@@ -35,6 +35,9 @@ import { pairTitle, pairVariant } from '../pair-row/pair-row.component';
       @if (depositoStock() > 0) {
         <p class="ps-note"><i class="ti ti-building-warehouse" aria-hidden="true"></i> {{ depositoStock() }} u. en el depósito Marañón</p>
       }
+      @if (fullStock() != null) {
+        <p class="ps-note"><i class="ti ti-truck" aria-hidden="true"></i> Publi Full: {{ fullStock() }} u. propias (no sincroniza)</p>
+      }
       @if (stockQueued()) {
         <p class="ps-note"><i class="ti ti-clock" aria-hidden="true"></i> Hay un cambio de stock en la cola de ML: todavía no se aplicó.</p>
       }
@@ -71,6 +74,11 @@ import { pairTitle, pairVariant } from '../pair-row/pair-row.component';
             <i class="ti ti-bell" [class.on]="hasAlert()" aria-hidden="true"></i> {{ hasAlert() ? 'Alerta de stock configurada' : 'Configurar alerta de stock' }}<i class="ti ti-chevron-right ps-chev" aria-hidden="true"></i>
           </a>
         }
+        @if (fullStock() != null) {
+          <button type="button" (click)="editFull.emit()" [disabled]="session.isReadOnly()">
+            <i class="ti ti-truck" aria-hidden="true"></i> Repartir stock con Full<i class="ti ti-chevron-right ps-chev" aria-hidden="true"></i>
+          </button>
+        }
         <button type="button" (click)="editSupplier.emit()" [disabled]="session.isReadOnly()">
           <i class="ti ti-building-store" aria-hidden="true"></i> Proveedor · {{ supplierLabel() || 'sin proveedor' }}<i class="ti ti-chevron-right ps-chev" aria-hidden="true"></i>
         </button>
@@ -89,6 +97,8 @@ export class PairSheetComponent implements OnInit {
   readonly stockQueued = input(false);
   readonly packName = input<string | null>(null);
   readonly depositoStock = input(0);
+  /** Stock propio de la publi Full del SKU (`null` = sin publi Full con reserva). */
+  readonly fullStock = input<number | null>(null);
   readonly supplierLabel = input<string | null>(null);
   readonly hasAlert = input(false);
 
@@ -97,6 +107,7 @@ export class PairSheetComponent implements OnInit {
   readonly updatePrices = output<void>();
   readonly showHistory = output<void>();
   readonly editSupplier = output<void>();
+  readonly editFull = output<void>();
 
   readonly title = computed(() => pairTitle(this.pair()));
   readonly sku = computed(() => this.pair().sku || this.pair().ml.sku || this.pair().tn.sku || '');

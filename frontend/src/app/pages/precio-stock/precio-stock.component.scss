@@ -57,6 +57,7 @@
     font-size: 0.8rem;
 
     &.error { background: var(--err-bg); color: var(--err); border: 0.5px solid var(--err); }
+    &.ok { background: var(--ok-bg); color: var(--ok); border: 0.5px solid var(--ok); }
     a { color: var(--brand); }
   }
 

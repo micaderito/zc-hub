@@ -1689,12 +1689,23 @@ ayuda de ML (no hay API que los dé) y se editan en **Precios → Ajustes → En
 preparación": vende con drop_off y su stock es una RESERVA propia, aparte del compartido entre la copia
 y TN. `fullReserves(group)` (`mlFullSetup.js`) las arma y vienen en `GET /api/hub-products/:key`
 (`fullReserves`); en Publicaciones → producto, la tarjeta `zc-full-reserves` las muestra.
-- **Pasar unidades** (`POST /:key/full/move {sku, qty}`, qty > 0 = a la Full): mueve stock sin cambiar
-  el total. Avisa si a la Full le queda ≤ 1 (ML la pausaría antes del retiro).
+- **Repartir stock** (2026-12-06, `zc-full-split-dialog` en `shared/components/full-split-dialog/`,
+  `POST /:key/full/split {variants:[{sku, full, shared}]}`, valores absolutos, `planFullSplit`): cuánto
+  vende la publi Full y cuánto la copia + TN (quedan iguales, también si estaban desparejas). Dos modos:
+  **Repartir lo que hay** (el total no cambia) y **Cargar a mano** (los dos libres). Se abre desde la
+  tarjeta de la reserva en Publicaciones y desde Productos: chip **Full N** en la tarjeta, la fila y la
+  hoja del celu (`GET /api/hub-products/full-reserves`, todas las reservas con el `key` de su producto).
+  Reemplazó en la UI a **Pasar unidades** (`POST /:key/full/move`, sigue en el backend).
+- **La marca de ML no esconde la reserva** (incidente 2026-12-06): ML pone `inventory_id` apenas se
+  arma el envío a Full, días antes del retiro, y la reserva desaparecía (no se podía mandar menos).
+  Ahora `fullReserves` lista toda publi `-FULL` con `mlMarked` y las escrituras de la reserva viajan con
+  `contextJson.fullReserve`: `stock_ml_set` las intenta aunque la foto diga `full` y decide ML (si ya
+  tiene la mercadería, rechaza y la tarea falla con un mensaje claro). Cualquier otra escritura sobre
+  una `-FULL` marcada se sigue frenando. Cambiar la reserva NO cambia las unidades del envío armado en ML.
 - **Mandé unidades a Full** (`POST /:key/full/sent {variants:[{sku, units}]}`, día del retiro): la
   reserva queda en 0 (no vende hasta que ML active Full con su depósito) y la diferencia con lo mandado
-  vuelve a (o sale de) la copia + TN. La activación no se marca: se detecta sola cuando ML pone
-  `inventory_id` (la fila pasa a `full: true` y la reserva desaparece).
+  vuelve a (o sale de) la copia + TN. La activación no se marca y desde la foto no se distingue
+  "envío armado" de "ya en el depósito de ML" (las dos tienen `inventory_id`).
 - Escrituras: ML por `stock_ml_set` (con el SKU de cada publi en el historial), TN con
   `setTnStockManual`; valores absolutos calculados desde la foto.
 - **Alertas / Pedidos / packs:** `buildStockBySku` suma la reserva en `entry.reserve` y

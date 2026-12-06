@@ -101,7 +101,11 @@ export async function processTask(task) {
         console.error('[MLQueue] readMlSnapshotRow:', e.message);
         return null;
       });
-      if (before?.full && isFullRow(before)) {
+      // Una publi -FULL con la marca de ML puede estar todavía en preparación (ML marca apenas se
+      // arma el envío a Full): si la escritura viene de la reserva (Publicaciones → reserva Full),
+      // se intenta y decide ML. Cualquier otra escritura sobre ella se frena acá.
+      const fullReserve = ctx?.fullReserve === true;
+      if (before?.full && isFullRow(before) && !fullReserve) {
         throw new Error('La publicación está en Full: su stock lo maneja Mercado Libre');
       }
 
@@ -120,7 +124,9 @@ export async function processTask(task) {
       }
       if (!ok) {
         forgetStockWrite(echoKey);
-        throw new Error('updateItemOrVariationStock devolvió false');
+        throw new Error(fullReserve && before?.full
+          ? 'Mercado Libre no dejó cambiar el stock de la publi Full: puede que ya tenga la mercadería en su depósito'
+          : 'updateItemOrVariationStock devolvió false');
       }
 
       await updateMlTaskStatus(id, 'done');

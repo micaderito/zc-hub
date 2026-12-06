@@ -29,22 +29,27 @@ import { fullSkuOf, isFullRow, fullBaseSku } from '../lib/mlFull.js';
 const err400 = (msg) => Object.assign(new Error(msg), { status: 400 });
 
 /**
- * Las reservas de un producto del hub: una por variante con publi Full en preparación (SKU `-FULL`
- * sin la logística Full de ML todavía). `{ sku, name, full: {itemId, variationId, stock},
- * normal: {itemId, variationId, stock} | null, tn: {productId, variantId, stock} | null }`.
- * Una publi que ML ya tiene en Full no aparece: su stock lo maneja ML.
+ * Las reservas de un producto del hub: una por variante con publi Full (SKU `-FULL`).
+ * `{ sku, name, mlMarked, full: {itemId, variationId, stock}, normal: {…} | null, tn: {…} | null }`.
+ *
+ * `mlMarked` = ML ya le puso su marca de Full (`inventory_id`). Eso pasa apenas se arma el envío a
+ * Full en ML, días ANTES de que retire la mercadería: hasta entonces la publi sigue vendiendo su
+ * reserva con drop_off y la usuaria tiene que poder cambiarla (incidente 2026-12-06: con la marca
+ * la reserva desaparecía y no había forma de mandar menos). No se distingue "ya está en el
+ * depósito de ML" desde la foto: si ML ya maneja el stock, rechaza la escritura y la Cola ML lo dice.
  */
 export function fullReserves(group) {
   const rows = group?.rows || [];
   const out = [];
   for (const r of rows) {
-    if (!r.full || !r.ml || r.ml.full === true) continue;
+    if (!r.full || !r.ml) continue;
     const sku = fullBaseSku(r.ml.sku);
     const pair = rows.find((x) => !x.full && x.sku === sku);
     out.push({
       sku,
       fullSku: r.ml.sku,
       name: r.ml.variationName || pair?.ml?.variationName || null,
+      mlMarked: r.ml.full === true,
       full: { itemId: r.ml.itemId, variationId: r.ml.variationId || null, stock: Number(r.ml.stock) || 0 },
       normal: pair?.ml ? { itemId: pair.ml.itemId, variationId: pair.ml.variationId || null, stock: Number(pair.ml.stock) || 0 } : null,
       tn: pair?.tn ? { productId: pair.tn.productId, variantId: pair.tn.variantId, stock: Number(pair.tn.stock) || 0 } : null,
@@ -55,10 +60,47 @@ export function fullReserves(group) {
 
 /** Escrituras (valores absolutos) para dejar la reserva en `full` y sumar `delta` a la copia + TN. */
 function splitWrites(res, fullStock, delta, label) {
-  const writes = [{ channel: 'ml', itemId: res.full.itemId, variationId: res.full.variationId, qty: fullStock, sku: res.fullSku, label }];
-  if (res.normal) writes.push({ channel: 'ml', itemId: res.normal.itemId, variationId: res.normal.variationId, qty: res.normal.stock + delta, sku: res.sku, label });
-  if (res.tn) writes.push({ channel: 'tn', productId: res.tn.productId, variantId: res.tn.variantId, qty: res.tn.stock + delta, sku: res.sku, label });
+  return absoluteWrites(res, fullStock, { normal: res.normal ? res.normal.stock + delta : null, tn: res.tn ? res.tn.stock + delta : null }, label);
+}
+
+/** Escrituras con valores absolutos: la publi Full en `fullStock`, la copia y TN en `shared`. */
+function absoluteWrites(res, fullStock, shared, label) {
+  const writes = [{ channel: 'ml', itemId: res.full.itemId, variationId: res.full.variationId, qty: fullStock, sku: res.fullSku, label, fullReserve: true }];
+  if (res.normal) writes.push({ channel: 'ml', itemId: res.normal.itemId, variationId: res.normal.variationId, qty: shared.normal, sku: res.sku, label });
+  if (res.tn) writes.push({ channel: 'tn', productId: res.tn.productId, variantId: res.tn.variantId, qty: shared.tn, sku: res.sku, label });
   return writes;
+}
+
+/**
+ * "Repartir stock" (después de "Pasar a Full"): deja cada lado en el número que eligió la usuaria.
+ * `variants` = `[{ sku, full, shared }]`, valores ABSOLUTOS: `full` = reserva de la publi Full,
+ * `shared` = stock de la copia y de TN (quedan iguales, sincronizadas). El front ofrece repartir el
+ * total (full + shared = lo que hay) o cargar los dos a mano; para el backend es lo mismo.
+ * Solo se escribe lo que cambia.
+ */
+export function planFullSplit(group, variants) {
+  const reserves = fullReserves(group);
+  const writes = [];
+  const summary = [];
+  const int = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 && Math.floor(n) === n ? n : null;
+  };
+  for (const v of Array.isArray(variants) ? variants : []) {
+    const res = reserves.find((x) => x.sku === v?.sku);
+    if (!res) throw err400(`${v?.sku}: no tiene una publi Full.`);
+    const full = int(v.full);
+    const shared = int(v.shared);
+    if (full == null || shared == null) throw err400(`${res.sku}: los stocks tienen que ser números enteros, 0 o más.`);
+    const label = 'Repartir stock con Full';
+    for (const w of absoluteWrites(res, full, { normal: shared, tn: shared }, label)) {
+      const now = w.channel === 'tn' ? res.tn.stock : w.fullReserve ? res.full.stock : res.normal.stock;
+      if (w.qty !== now) writes.push(w);
+    }
+    summary.push({ sku: res.sku, full: { before: res.full.stock, after: full }, shared: { before: res.normal?.stock ?? res.tn?.stock ?? null, after: shared } });
+  }
+  if (!summary.length) throw err400('No hay nada para guardar.');
+  return { writes, summary };
 }
 
 /**
@@ -114,7 +156,7 @@ export async function applyFullWrites(writes, deps) {
         variationId: w.variationId || null,
         targetQty: Math.max(0, w.qty),
         idempotencyKey: `stock_ml_set:${w.itemId}:${w.variationId || ''}`,
-        contextJson: JSON.stringify({ sku: w.sku, productDisplay: w.label }),
+        contextJson: JSON.stringify({ sku: w.sku, productDisplay: w.label, ...(w.fullReserve ? { fullReserve: true } : {}) }),
       });
       results.push({ ...w, ok: id != null, queued: true });
     } else {

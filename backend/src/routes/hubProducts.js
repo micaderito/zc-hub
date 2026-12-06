@@ -8,7 +8,7 @@ import { persistSkuToChannels } from '../services/syncService.js';
 import { buildHubProducts, queryHubProducts, linkCandidates } from '../services/hubProductsService.js';
 import crypto from 'crypto';
 import { listActivePublicationEdits, getRecentSalesBySku, createPublishJob, enqueueMlTask } from '../db.js';
-import { planFullSetup, buildFullSetupPayload, fullReserves, planFullMove, planFullSent, applyFullWrites } from '../services/mlFullSetup.js';
+import { planFullSetup, buildFullSetupPayload, fullReserves, planFullMove, planFullSent, planFullSplit, applyFullWrites } from '../services/mlFullSetup.js';
 
 export const hubProductsRoutes = Router();
 
@@ -43,6 +43,24 @@ hubProductsRoutes.get('/link-candidates', async (req, res) => {
   try {
     const catalog = await getCatalogRows();
     res.json(linkCandidates(catalog, channel, String(req.query.search || '')).slice(0, 50));
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/**
+ * Todas las reservas de publis Full del catálogo, para Productos (chip "Full" en cada par). Cada una
+ * con el `key`/`name` de su producto del hub, que es lo que piden las rutas de escritura.
+ */
+hubProductsRoutes.get('/full-reserves', async (req, res) => {
+  try {
+    const catalog = await getCatalogRows();
+    const out = [];
+    for (const g of buildHubProducts(catalog)) {
+      if (!g.hasFull) continue;
+      for (const r of fullReserves(g)) out.push({ ...r, key: g.key, productName: g.name });
+    }
+    res.json({ reserves: out });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -251,6 +269,28 @@ hubProductsRoutes.post('/:key/full/sent', async (req, res) => {
     let plan;
     try {
       plan = planFullSent(group, req.body?.variants);
+    } catch (e) {
+      return res.status(e.status || 400).json({ error: e.message });
+    }
+    const results = await runFullWrites(plan.writes);
+    res.json({ ok: results.every((r) => r.ok), summary: plan.summary, results });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/**
+ * "Repartir stock" con la publi Full. Body `{ variants: [{ sku, full, shared }] }`, valores absolutos:
+ * la reserva de la publi Full y el stock de la copia + TN (quedan iguales). Sirve tanto para repartir
+ * el total como para corregir los dos a mano.
+ */
+hubProductsRoutes.post('/:key/full/split', async (req, res) => {
+  try {
+    const group = await groupOr404(req, res);
+    if (!group) return;
+    let plan;
+    try {
+      plan = planFullSplit(group, req.body?.variants);
     } catch (e) {
       return res.status(e.status || 400).json({ error: e.message });
     }
