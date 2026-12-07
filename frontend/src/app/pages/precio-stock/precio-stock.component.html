@@ -284,7 +284,7 @@
 
   @if (fullSplit(); as fs) {
     <zc-full-split-dialog [productKey]="fs.key" [productName]="fs.productName" [reserves]="[fs]"
-                          (done)="onFullSplitDone($event)" (closed)="fullSplit.set(null)" />
+                          (applied)="onFullSplitApplied($event)" (done)="onFullSplitDone($event)" (closed)="fullSplit.set(null)" />
   }
 
   <!-- Historial del producto (ML y TN juntos, por SKU) -->

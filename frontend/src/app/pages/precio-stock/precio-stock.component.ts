@@ -39,6 +39,8 @@ import { ProductSupplierDialogComponent, supplierChipLabel } from '../../shared/
 const PAGE_SIZE = 25;
 const ANALYSIS_BASE_KEY = ['conflicts', 'analysis'] as const;
 const FULL_RESERVES_QUERY_KEY = ['hub-products', 'full-reserves'];
+/** Cuánto se muestra el reparto recién guardado si el catálogo todavía no lo confirma. */
+const FULL_EXPECTED_MS = 90_000;
 
 type FullReserveWithKey = HubFullReserve & { key: string; productName: string };
 
@@ -241,7 +243,66 @@ export class PrecioStockComponent {
 
   getPairFull(pair: { ml: MlRow; tn: TnRow; sku?: string }): FullReserveWithKey | null {
     const sku = pair.sku || pair.ml.sku || pair.tn.sku;
-    return sku ? (this.fullBySku().get(sku) ?? null) : null;
+    const r = sku ? (this.fullBySku().get(sku) ?? null) : null;
+    const exp = sku ? this.fullExpected().get(sku) : undefined;
+    return r && exp ? { ...r, full: { ...r.full, stock: exp.full } } : r;
+  }
+
+  /**
+   * Lo que se acaba de guardar en "Repartir stock", hasta que el catálogo lo confirme. TN cambia al
+   * toque pero las dos publis de ML van por la Cola: sin esto el par se veía "Stock distinto" un
+   * momento y el chip Full seguía con el número viejo. Si ML no lo aplica en `FULL_EXPECTED_MS`, se
+   * vuelve a mostrar lo que diga el catálogo (y ahí sí, la diferencia real).
+   */
+  readonly fullExpected = signal<Map<string, { full: number; shared: number }>>(new Map());
+
+  onFullSplitApplied(variants: { sku: string; full: number; shared: number }[]): void {
+    const next = new Map(this.fullExpected());
+    for (const v of variants) next.set(v.sku, { full: v.full, shared: v.shared });
+    this.fullExpected.set(next);
+    const skus = variants.map((v) => v.sku);
+    setTimeout(() => this.dropFullExpected(skus), FULL_EXPECTED_MS);
+    // Mientras haya algo esperando, se relee cada 3 s: no depende de ver la tarea pasar por la
+    // cola (si ML la aplica antes de que se pidan las tareas activas, nunca se la ve salir).
+    if (!this.fullExpectedPoll) {
+      this.fullExpectedPoll = setInterval(() => {
+        if (!this.fullExpected().size) {
+          clearInterval(this.fullExpectedPoll);
+          this.fullExpectedPoll = undefined;
+          return;
+        }
+        this.refreshStockViews();
+      }, 3000);
+      const poll = this.fullExpectedPoll;
+      this.destroyRef.onDestroy(() => clearInterval(poll));
+    }
+  }
+
+  private fullExpectedPoll: ReturnType<typeof setInterval> | undefined;
+
+  private dropFullExpected(skus: string[]): void {
+    const next = new Map(this.fullExpected());
+    let changed = false;
+    for (const sku of skus) changed = next.delete(sku) || changed;
+    if (changed) this.fullExpected.set(next);
+  }
+
+  /** SKUs cuyo reparto ya muestra el catálogo (la publi Full, la normal y TN en el número guardado). */
+  private confirmedFullExpected(): string[] {
+    const reserves = this.fullBySku();
+    const out: string[] = [];
+    for (const [sku, exp] of this.fullExpected()) {
+      const r = reserves.get(sku);
+      if (!r) continue;
+      const fullOk = r.full.stock === exp.full;
+      const sharedOk = (!r.normal || r.normal.stock === exp.shared) && (!r.tn || r.tn.stock === exp.shared);
+      // El par de la página tiene que mostrarlo también: si no, al soltar se vería el valor viejo.
+      const pageOk = (this.analysis()?.matched ?? [])
+        .filter((p) => (p.sku || p.ml.sku || p.tn.sku) === sku)
+        .every((p) => p.ml.stock === exp.shared && p.tn.stock === exp.shared);
+      if (fullOk && sharedOk && pageOk) out.push(sku);
+    }
+    return out;
   }
 
   /** Reserva abierta en "Repartir stock con Full". */
@@ -271,12 +332,8 @@ export class PrecioStockComponent {
     }
     void this.activeTasksQuery.refetch();
     this.fullNotice.set(`${message} Mercado Libre se actualiza en unos segundos (Cola ML).`);
-    const refresh = () => {
-      void this.queryClient.invalidateQueries({ queryKey: FULL_RESERVES_QUERY_KEY });
-      void this.queryClient.invalidateQueries({ queryKey: [...ANALYSIS_BASE_KEY] });
-    };
-    refresh();
-    setTimeout(refresh, 5000);
+    this.refreshStockViews();
+    setTimeout(() => this.refreshStockViews(), 5000);
   }
 
   /** SKUs con una regla de alerta configurada, para pintar la campanita de la cabecera del par. */
@@ -472,7 +529,7 @@ export class PrecioStockComponent {
   openHistory(pair: { ml: MlRow; tn: TnRow; sku?: string }): void {
     const sku = pair.sku || pair.ml.sku || pair.tn.sku;
     if (!sku) return;
-    this.historyStock.set({ ml: pair.ml.stock ?? null, tn: pair.tn.stock ?? null });
+    this.historyStock.set({ ml: this.getDisplayStock(pair, 'ml'), tn: this.getDisplayStock(pair, 'tn') });
     this.historySku.set(sku);
   }
 
@@ -528,12 +585,25 @@ export class PrecioStockComponent {
       const gone = [...this.lastQueuedStockKeys].some((k) => !keys.has(k));
       this.lastQueuedStockKeys = keys;
       if (gone) {
-        untracked(() => {
-          void this.queryClient.invalidateQueries({ queryKey: [...ANALYSIS_BASE_KEY] });
-          void this.queryClient.invalidateQueries({ queryKey: FULL_RESERVES_QUERY_KEY });
-        });
+        untracked(() => this.refreshStockViews());
       }
     });
+
+    // El reparto esperado se suelta apenas el catálogo lo confirma.
+    effect(() => {
+      this.fullReservesQuery.data();
+      this.analysis();
+      if (!this.fullExpected().size) return;
+      const done = untracked(() => this.confirmedFullExpected());
+      if (done.length) untracked(() => this.dropFullExpected(done));
+    });
+  }
+
+  /** Relee el catálogo, las reservas Full y el historial de stock (el de las dos publis y TN). */
+  private refreshStockViews(): void {
+    void this.queryClient.invalidateQueries({ queryKey: [...ANALYSIS_BASE_KEY] });
+    void this.queryClient.invalidateQueries({ queryKey: FULL_RESERVES_QUERY_KEY });
+    void this.queryClient.invalidateQueries({ queryKey: ['sync', 'stock-history'] });
   }
 
   private lastQueuedStockKeys = new Set<string>();
@@ -558,6 +628,9 @@ export class PrecioStockComponent {
     const id = getPairId(pair);
     const ov = this.localOverrides().get(id);
     if (ov?.stock !== undefined) return ov.stock;
+    const sku = (pair as { sku?: string }).sku || pair.ml.sku || pair.tn.sku;
+    const exp = sku ? this.fullExpected().get(sku) : undefined;
+    if (exp) return exp.shared;
     return channel === 'ml' ? (pair.ml.stock ?? 0) : (pair.tn.stock ?? 0);
   }
 

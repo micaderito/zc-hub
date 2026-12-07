@@ -1709,6 +1709,11 @@ y TN. `fullReserves(group)` (`mlFullSetup.js`) las arma y vienen en `GET /api/hu
   tarjeta de la reserva en Publicaciones y desde Productos: chip **Full N** en la tarjeta, la fila y la
   hoja del celu (`GET /api/hub-products/full-reserves`, todas las reservas con el `key` de su producto).
   Reemplazó en la UI a **Pasar unidades** (`POST /:key/full/move`, sigue en el backend).
+  Al guardar, Productos muestra lo repartido (chip Full y los dos canales) hasta que el catálogo lo
+  confirma (`fullExpected`, se relee cada 3 s, máx. 90 s): TN cambia al toque y ML va por la Cola, y
+  se veía "Stock distinto" un momento con el chip Full viejo (2026-12-07). De paso, `stock_ml_set`
+  parchea la foto y escribe el historial ANTES de marcarse `done`: el front relee apenas la tarea
+  sale de la cola y, si no, leía el valor viejo y no volvía a mirar.
 - **La marca de ML no esconde la reserva** (incidente 2026-12-06): ML pone `inventory_id` apenas se
   arma el envío a Full, días antes del retiro, y la reserva desaparecía (no se podía mandar menos).
   Ahora `fullReserves` lista toda publi `-FULL` con `mlMarked` y las escrituras de la reserva viajan con

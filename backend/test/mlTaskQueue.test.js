@@ -43,7 +43,7 @@ before(async () => {
       hasDatabase: () => dbState.hasDb,
       touchMlTaskLock: async (id) => { dbState.heartbeats.push(id); return true; },
       MLTASK_HEARTBEAT_MS: 30_000,
-      insertAuditLog: async (row) => { dbState.auditLogs.push(row); },
+      insertAuditLog: async (row) => { dbState.auditLogs.push(row); dbState.statusesAtAudit = dbState.statusUpdates.length; },
       insertPriceAudit: async (row) => { dbState.priceAudits.push(row); },
       attributeStockChangeToSale: async (args) => {
         probeState.attributions.push(args);
@@ -56,7 +56,7 @@ before(async () => {
       readMlSnapshotRow: async (...a) => { patchState.calls.push(['readMlSnapshotRow', ...a]); return patchState.mlSnapshotRow; },
       readMlSnapshotRows: async (...a) => { patchState.calls.push(['readMlSnapshotRows', ...a]); return patchState.mlSnapshotRows; },
       patchMlPrice: async (...a) => { patchState.calls.push(['patchMlPrice', ...a]); },
-      patchMlStock: async (...a) => { patchState.calls.push(['patchMlStock', ...a]); },
+      patchMlStock: async (...a) => { patchState.calls.push(['patchMlStock', ...a]); patchState.statusesAtPatch = dbState.statusUpdates.length; },
       patchMlSku: async (...a) => { patchState.calls.push(['patchMlSku', ...a]); },
       patchTnSku: async (...a) => { patchState.calls.push(['patchTnSku', ...a]); },
       refreshMlItemInSnapshot: async (...a) => {
@@ -233,6 +233,16 @@ test('stock_ml_set: lee el valor previo ANTES del PUT (readMlSnapshotRow antes q
   const names = patchState.calls.map((c) => c[0]);
   assert.ok(names.indexOf('readMlSnapshotRow') < names.indexOf('patchMlStock'),
     `readMlSnapshotRow debe llamarse antes que patchMlStock (orden real: ${names.join(', ')})`);
+});
+
+test('stock_ml_set: parcha la foto y escribe el historial ANTES de marcar la tarea como hecha', async () => {
+  // El front relee el catálogo y el historial apenas la tarea sale de la cola: si "done" llegaba
+  // primero, leía el stock viejo (Repartir stock con Full dejaba el chip Full viejo hasta un F5).
+  patchState.mlSnapshotRow = { stock: 9, price: null, sku: 'SKU-1' };
+  await mlTaskQueue.processTask({ id: 35, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 4, attempts: 0 });
+  assert.equal(patchState.statusesAtPatch, 0);
+  assert.equal(dbState.statusesAtAudit, 0);
+  assert.deepEqual(dbState.statusUpdates, [{ id: 35, status: 'done', err: undefined }]);
 });
 
 // ─── processTask: stock_ml_set → historial de cambios manuales ─────────────

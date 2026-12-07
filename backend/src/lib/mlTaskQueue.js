@@ -129,9 +129,11 @@ export async function processTask(task) {
           : 'updateItemOrVariationStock devolvió false');
       }
 
-      await updateMlTaskStatus(id, 'done');
-      // La foto ya se movió (por el webhook o por lo que sigue): la dejamos consistente igual,
-      // aunque el historial ya no dependa de lo que devuelva este parche.
+      // La foto se parchea y el historial se escribe ANTES de marcar la tarea como hecha: el front
+      // relee el catálogo (y el historial) apenas la tarea sale de la cola, y si la marca llegaba
+      // primero leía el stock viejo y no volvía a mirar (Repartir stock con Full dejaba el chip Full
+      // y el historial con el valor anterior hasta un F5). Es un valor absoluto: si el proceso muere
+      // antes de marcarla, reintentarla deja lo mismo.
       await patchMlStock(itemId, vid ?? null, qty).catch(e => console.error('[MLQueue] patchMlStock:', e.message));
       console.log(`[MLQueue] Tarea ${id} stock_ml_set: ${itemId}${vid ? '/' + vid : ''} → ${qty}`);
 
@@ -152,6 +154,7 @@ export async function processTask(task) {
       } else {
         console.log(`[MLQueue] Tarea ${id} stock_ml_set: ${itemId}${vid ? '/' + vid : ''} ya estaba en ${qty}, no se registra (no es un cambio).`);
       }
+      await updateMlTaskStatus(id, 'done');
 
     } else if (kind === 'sku_ml') {
       const accessToken = await getMlToken();
