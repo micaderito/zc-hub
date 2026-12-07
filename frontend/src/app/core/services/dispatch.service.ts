@@ -70,6 +70,8 @@ export interface DispatchList {
   today: string;
   packages: DispatchPackage[];
   errors: { ml?: string; tn?: string };
+  /** Solo del front: cuándo se pidió esta lista (`Date.now()`), para no pisar tildes guardados después. */
+  requestedAt?: number;
 }
 
 /** Notas de las ventas de ML por `saleId`, aparte de la lista (llegan después). */

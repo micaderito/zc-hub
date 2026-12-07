@@ -271,7 +271,12 @@ function mlVariationLabel(orderItem) {
  */
 export function buildMlPackages(orders, { shipments, slas, items, notes = new Map(), now }) {
   const groups = new Map();
+  const seenOrders = new Set();
   for (const order of orders) {
+    // La misma orden dos veces (paginación de ML con empates) mostraría un producto repetido.
+    const orderId = String(order?.id ?? '');
+    if (orderId && seenOrders.has(orderId)) continue;
+    seenOrders.add(orderId);
     const key = packKey(order);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(order);
