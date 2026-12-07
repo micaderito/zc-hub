@@ -23,6 +23,11 @@ export type ChannelFilter = 'all' | 'ml' | 'tn';
 /** Espera entre la última tecla y filtrar. */
 export const SEARCH_DEBOUNCE_MS = 200;
 
+interface PreparedOverride {
+  value: boolean;
+  savedAt: number | null;
+}
+
 export interface DispatchSection {
   key: string;
   icon: string;
@@ -74,8 +79,12 @@ export class DespachosComponent {
   /** La pestaña que se ve: con búsqueda, "Todo". */
   readonly activeTab = computed<DispatchTab>(() => (this.searching() ? 'all' : this.tab()));
 
-  /** Tildes/vistos locales mientras viaja el request (update optimista). */
-  private readonly preparedOverride = signal(new Map<string, boolean>());
+  /**
+   * Tildes locales (update optimista). `savedAt`: cuándo confirmó el backend (null mientras viaja).
+   * Un tilde vale hasta que llega una lista pedida DESPUÉS de guardarlo: una recarga de fondo que
+   * salió antes (al desbloquear el celu, al volver a la pestaña) trae el dato viejo y lo pisaba.
+   */
+  private readonly preparedOverride = signal(new Map<string, PreparedOverride>());
   private readonly seenLocal = signal(new Set<string>());
 
   /** Reloj para la cuenta regresiva ("faltan 2 h 40 min"). */
@@ -83,7 +92,7 @@ export class DespachosComponent {
 
   readonly query = injectQuery(() => ({
     queryKey: DISPATCH_QUERY_KEY,
-    queryFn: () => this.svc.getList(),
+    queryFn: () => this.fetchList(),
     staleTime: 30_000,
     refetchInterval: 5 * 60_000,
     refetchOnWindowFocus: true,
@@ -121,10 +130,14 @@ export class DespachosComponent {
       const t = setTimeout(() => this.search.set(value), SEARCH_DEBOUNCE_MS);
       onCleanup(() => clearTimeout(t));
     }, { allowSignalWrites: true });
-    // Los tildes optimistas viven hasta que llega la lista con el dato ya guardado.
+    // Los tildes optimistas viven hasta que llega una lista pedida después de guardarlos.
     effect(() => {
-      this.query.data();
-      untracked(() => { if (this.preparedOverride().size) this.preparedOverride.set(new Map()); });
+      const requestedAt = this.query.data()?.requestedAt ?? 0;
+      untracked(() => {
+        const current = this.preparedOverride();
+        const keep = new Map([...current].filter(([, o]) => o.savedAt === null || o.savedAt > requestedAt));
+        if (keep.size !== current.size) this.preparedOverride.set(keep);
+      });
     }, { allowSignalWrites: true });
   }
 
@@ -149,7 +162,7 @@ export class DespachosComponent {
         const withNotes = p.channel === 'ml' && mlNotes[p.saleId] ? { ...p, notes: mlNotes[p.saleId] } : p;
         const o = overrides.get(this.key(p));
         if (o === undefined) return withNotes;
-        return { ...withNotes, preparedAt: o ? (p.preparedAt ?? new Date().toISOString()) : null };
+        return { ...withNotes, preparedAt: o.value ? (p.preparedAt ?? new Date().toISOString()) : null };
       });
   });
 
@@ -289,11 +302,18 @@ export class DespachosComponent {
     return `${p.channel}:${p.saleId}`;
   }
 
+  /** Trae la lista anotando cuándo se pidió (para saber si ya trae los tildes guardados). */
+  private async fetchList(refresh = false): Promise<DispatchList> {
+    const requestedAt = Date.now();
+    const list = await this.svc.getList(refresh);
+    return { ...list, requestedAt };
+  }
+
   async refresh(): Promise<void> {
     this.refreshing.set(true);
     this.errorMsg.set(null);
     try {
-      this.queryClient.setQueryData(DISPATCH_QUERY_KEY, await this.svc.getList(true));
+      this.queryClient.setQueryData(DISPATCH_QUERY_KEY, await this.fetchList(true));
     } catch {
       this.errorMsg.set('No se pudo actualizar. Probá de nuevo en un rato.');
     } finally {
@@ -304,18 +324,21 @@ export class DespachosComponent {
   async togglePrepared(p: DispatchPackage): Promise<void> {
     const k = this.key(p);
     const next = !p.preparedAt;
-    this.setOverride(k, next);
+    this.setOverride(k, { value: next, savedAt: null });
     this.errorMsg.set(null);
     try {
       await this.svc.setPrepared(p, next);
+      // Si en el medio se tocó de nuevo, manda el último toque.
+      if (this.preparedOverride().get(k)?.value === next) this.setOverride(k, { value: next, savedAt: Date.now() });
       // Se escribe en la caché del query (no refetch): evita que el tilde parpadee hasta que
       // vuelva la lista, y no le pega a ML/TN por un dato que es solo del hub.
+      // Conserva `requestedAt`: sigue siendo la lista pedida antes del tilde.
       this.queryClient.setQueryData<DispatchList>(DISPATCH_QUERY_KEY, (old) => old && {
         ...old,
         packages: old.packages.map((x) => this.key(x) === k ? { ...x, preparedAt: next ? new Date().toISOString() : null } : x),
       });
     } catch {
-      this.setOverride(k, undefined);
+      if (this.preparedOverride().get(k)?.value === next) this.setOverride(k, undefined);
       this.errorMsg.set('No se pudo guardar el tilde de preparado.');
     }
   }
@@ -331,7 +354,7 @@ export class DespachosComponent {
     }
   }
 
-  private setOverride(k: string, v: boolean | undefined): void {
+  private setOverride(k: string, v: PreparedOverride | undefined): void {
     this.preparedOverride.update((m) => {
       const n = new Map(m);
       if (v === undefined) n.delete(k); else n.set(k, v);

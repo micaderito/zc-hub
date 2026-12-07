@@ -247,6 +247,32 @@ describe('DespachosComponent', () => {
     expect(component.sections().length).toBe(0);
   });
 
+  it('un tilde hecho mientras se recarga la lista de fondo no se pierde cuando llega la lista vieja', async () => {
+    await load([pkg({ saleId: 'a' })]);
+    // Recarga de fondo (desbloquear el celu): sale antes del tilde, así que trae "sin preparar".
+    let resolveStale!: (v: DispatchList) => void;
+    svc.getList.and.returnValue(new Promise<DispatchList>((r) => (resolveStale = r)));
+    const refetch = component.query.refetch();
+    await settle();
+
+    await component.togglePrepared(component.sections()[0].packages[0]);
+    expect(component.counts().prepared).toBe(1);
+
+    resolveStale(list([pkg({ saleId: 'a', preparedAt: null })]));
+    await refetch;
+    await settle();
+    fixture.detectChanges();
+    expect(component.counts().prepared).withContext('la lista pedida antes del tilde no lo pisa').toBe(1);
+
+    // La próxima lista ya trae el tilde guardado; y si alguien lo saca desde otro lado, se ve.
+    svc.getList.and.callFake(() => Promise.resolve(list([pkg({ saleId: 'a', preparedAt: null })])));
+    await new Promise((r) => setTimeout(r, 5));
+    await component.query.refetch();
+    await settle();
+    fixture.detectChanges();
+    expect(component.counts().prepared).withContext('una lista pedida después del tilde manda').toBe(0);
+  });
+
   describe('buscador', () => {
     const many = () => [
       pkg({ saleId: '2000099', orderIds: ['4000011', '4000012'], buyer: 'JUANP', buyerName: 'Juan Pérez' }),

@@ -836,6 +836,15 @@ ni de una tabla: son pocos pedidos por día y lo que importa es el estado de aho
   "despachar mañana"), así que el día que se muestra es el más tardío entre buffering y el SLA
   (`mlDeadlineInfo`).
 - **Carritos**: un paquete = `pack_id ?? order_id` (mismo criterio que ventas), con todas las líneas.
+  **Producto repetido y otro de menos** (2026-12-07): las órdenes de un carrito tienen la misma
+  `date_created` y `getOrdersWindow` pide las páginas en paralelo con `sort=date_asc`; ML desempata
+  distinto en cada request, así que un carrito en el corte de página traía una orden dos veces y otra
+  ninguna (cambiaba en cada recarga). `getOrdersWindow` ahora saca repetidas (`uniqueOrders`) y, si
+  faltan, vuelve a pedir ±1 s alrededor de cada corte (`fillPageBoundaryTies`); `buildMlPackages`
+  tampoco repite una orden. Arregla también el conteo de Ventas.
+- **Tilde que se perdía con la recarga de fondo**: los tildes optimistas se borraban con CUALQUIER
+  lista nueva, incluida una recarga que salió antes del tilde (desbloquear el celu). Ahora cada lista
+  lleva `requestedAt` (solo del front) y un tilde vale hasta que llega una pedida después de guardarlo.
 - **Despachado ≠ atrasado**: con drop_off, al dejar el paquete en el punto el envío **sigue
   `ready_to_ship`** hasta que el correo lo levanta y pasa a `shipped`. **Confirmado con los logs de la
   cuenta (2026-10-10): el substatus real es `in_packing_list`** (el punto lo escaneó en su lista) —

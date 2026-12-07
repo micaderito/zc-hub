@@ -502,6 +502,43 @@ test('getOrdersWindow: más de 1000 en la ventana parte el rango de fechas al me
   assert.equal(results.length, 2, 'debería recursar en dos mitades y traer resultados de cada una');
 });
 
+test('getOrdersWindow: un carrito en el corte de página (empate de fecha) no repite ni pierde órdenes', async () => {
+  // Las órdenes 50 y 51 son del mismo carrito (misma fecha). ML resuelve el empate distinto en
+  // cada request: la 50 viene en las dos páginas y la 51 en ninguna.
+  const at = (i) => `2026-07-10T10:00:${String(i % 60).padStart(2, '0')}.000-03:00`;
+  const tie = '2026-07-10T12:00:00.000-03:00';
+  const page0 = Array.from({ length: 49 }, (_, i) => ({ id: i + 1, date_created: at(i) })).concat({ id: 50, date_created: tie });
+  const page1 = [{ id: 50, date_created: tie }, { id: 52, date_created: '2026-07-10T13:00:00.000-03:00' }];
+  state.responder = (url) => {
+    const u = new URL(url);
+    const from = u.searchParams.get('order.date_created.from');
+    if (from !== '2026-07-01T00:00:00.000-03:00') {
+      // La ventana chica alrededor del corte trae el empate completo.
+      assert.ok(new Date(from) <= new Date(tie) && new Date(u.searchParams.get('order.date_created.to')) >= new Date(tie));
+      return makeRes({ json: { paging: { total: 2 }, results: [{ id: 51, date_created: tie }, { id: 50, date_created: tie }] } });
+    }
+    const offset = Number(u.searchParams.get('offset'));
+    return makeRes({ json: { paging: { total: 52 }, results: offset === 0 ? page0 : page1 } });
+  };
+  const results = await ml.getOrdersWindow(TOKEN, 999, '2026-07-01T00:00:00.000-03:00', '2026-07-31T23:59:59.999-03:00');
+  const ids = results.map((r) => r.id);
+  assert.equal(ids.length, 52);
+  assert.equal(new Set(ids).size, 52, 'ninguna orden repetida');
+  assert.ok(ids.includes(51), 'la orden que no vino en ninguna página se recupera');
+});
+
+test('getOrdersWindow: sin órdenes faltantes no pide nada de más, y saca repetidas', async () => {
+  const page0 = Array.from({ length: 50 }, (_, i) => ({ id: i + 1 }));
+  state.responder = (url) => {
+    const offset = Number(new URL(url).searchParams.get('offset'));
+    return makeRes({ json: { paging: { total: 51 }, results: offset === 0 ? page0 : [{ id: 51 }] } });
+  };
+  const results = await ml.getOrdersWindow(TOKEN, 999, '2026-07-01T00:00:00.000-03:00', '2026-07-31T23:59:59.999-03:00');
+  assert.equal(results.length, 51);
+  assert.equal(getCalls().length, 2);
+  assert.deepEqual(ml.uniqueOrders([{ id: 1 }, { id: 2 }, { id: 1 }]).map((o) => o.id), [1, 2]);
+});
+
 // ─── SLA de envío (Para despachar) ───────────────────────────────────────────
 
 test('getShipmentSla: devuelve el límite de despacho; 404 → null; 429 tira con statusCode', async () => {
