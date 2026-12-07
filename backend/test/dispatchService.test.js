@@ -196,6 +196,18 @@ test('un carrito de ML es un solo paquete con todos sus productos y el horario d
   assert.deepEqual(state.calls.getShipment, ['500']);
 });
 
+test('una orden de un carrito que ML devuelve dos veces no repite su producto en la venta', async () => {
+  const o1 = mlOrder(1, { packId: 900, items: [{ id: 'MLA1', sku: 'S1', qty: 1 }] });
+  state.orders = [o1, mlOrder(2, { packId: 900, items: [{ id: 'MLA2', sku: 'S2', qty: 1 }] }), o1];
+  state.shipments = { 500: shipment(500) };
+  state.slas = { 500: { status: 'on_time', expected_date: '2026-10-09T13:00:00.000-03:00' } };
+
+  const r = await svc.getDispatchList({ now: NOW });
+  assert.equal(r.packages.length, 1);
+  assert.deepEqual(r.packages[0].orderIds, ['1', '2']);
+  assert.deepEqual(r.packages[0].items.map((i) => i.sku), ['S1', 'S2']);
+});
+
 test('una venta de la publi Full en preparación (SKU -FULL, todavía drop_off) aparece marcada', async () => {
   state.orders = [mlOrder(3, { items: [{ id: 'MLA9', sku: '39000-FULL', qty: 1 }, { id: 'MLA2', sku: '39000', qty: 1 }] })];
   state.shipments = { 500: shipment(500) };

@@ -667,7 +667,10 @@ export async function getOrdersWindow(accessToken, sellerId, from, to) {
       limit: ORDERS_WINDOW_PAGE_LIMIT,
       offset,
     })));
-    return [...firstResults, ...pages.flatMap((page) => page?.results ?? [])];
+    const pageResults = [firstResults, ...pages.map((page) => page?.results ?? [])];
+    const unique = uniqueOrders(pageResults.flat());
+    if (unique.length >= total) return unique;
+    return fillPageBoundaryTies(accessToken, sellerId, from, to, pageResults, unique, total);
   }
 
   // Más de 1000 órdenes en la ventana: partir el rango de fechas al medio y recurrir.
@@ -685,7 +688,54 @@ export async function getOrdersWindow(accessToken, sellerId, from, to) {
     getOrdersWindow(accessToken, sellerId, from, mid),
     getOrdersWindow(accessToken, sellerId, mid, to),
   ]);
-  return [...left, ...right];
+  // Las dos mitades comparten el instante `mid`: una orden justo ahí vendría dos veces.
+  return uniqueOrders([...left, ...right]);
+}
+
+/** Saca las órdenes repetidas (por id), conservando la primera aparición. */
+export function uniqueOrders(orders) {
+  const seen = new Set();
+  return orders.filter((o) => {
+    const id = String(o?.id ?? '');
+    if (!id || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+/**
+ * Las órdenes de un carrito tienen la MISMA `date_created`, y con `sort=date_asc` ML no garantiza
+ * en qué orden devuelve un empate: cada página es un request aparte, así que si el carrito cae
+ * justo en el corte entre dos páginas, una orden puede venir en las dos y otra en ninguna (el
+ * paquete se veía con un producto repetido y otro de menos, y cambiaba en cada recarga). Cuando
+ * faltan órdenes, se piden de nuevo las de cada instante de corte en una ventana de ±1 s, que
+ * entra en una sola página y por lo tanto viene completa.
+ */
+async function fillPageBoundaryTies(accessToken, sellerId, from, to, pageResults, unique, total) {
+  const boundaryMs = new Set();
+  for (let i = 0; i < pageResults.length - 1; i++) {
+    const last = pageResults[i].at(-1);
+    const next = pageResults[i + 1][0];
+    for (const o of [last, next]) {
+      const ms = new Date(o?.date_created ?? NaN).getTime();
+      if (Number.isFinite(ms)) boundaryMs.add(ms);
+    }
+  }
+  const fromMs = new Date(from).getTime();
+  const toMs = new Date(to).getTime();
+  const extra = await Promise.all([...boundaryMs].map((ms) => getOrdersSearch(accessToken, {
+    seller: sellerId,
+    dateCreatedFrom: new Date(Math.max(fromMs, ms - 1000)).toISOString(),
+    dateCreatedTo: new Date(Math.min(toMs, ms + 1000)).toISOString(),
+    sort: 'date_asc',
+    limit: ORDERS_WINDOW_PAGE_LIMIT,
+    offset: 0,
+  }).catch(() => null)));
+  const merged = uniqueOrders([...unique, ...extra.flatMap((page) => page?.results ?? [])]);
+  if (merged.length < total) {
+    console.warn('[ML] getOrdersWindow: faltan %d de %d órdenes tras completar los cortes de página (%s—%s).', total - merged.length, total, from, to);
+  }
+  return merged.sort((a, b) => new Date(a?.date_created ?? 0) - new Date(b?.date_created ?? 0));
 }
 
 /** Detalle de un reclamo por ID (post-purchase v1). Reintenta ante 429. */
