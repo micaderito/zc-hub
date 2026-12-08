@@ -140,3 +140,34 @@
   &.ml { background: var(--ml); }
   &.tn { background: var(--tn); }
 }
+
+.ps-full {
+  margin: 10px 0 0;
+  border: 0.5px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.ps-full-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--brand);
+  span { display: inline-flex; align-items: center; gap: 5px; }
+}
+.ps-full-opt {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 8px;
+  padding: 7px 10px;
+  border-top: 0.5px solid var(--border);
+  font-size: 0.78rem;
+  span { color: var(--text-2); }
+  b { justify-self: end; font-variant-numeric: tabular-nums; }
+  small { grid-column: 1 / -1; color: var(--text-3); font-size: 0.72rem; }
+  &.is-full span { color: var(--brand); }
+}

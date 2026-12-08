@@ -25,6 +25,8 @@ export class FullPlansComponent {
 
   readonly productKey = input.required<string>();
   readonly plans = input.required<HubFullPlan[]>();
+  /** Dentro de una hoja/diálogo (Productos): sin la tarjeta ni el título, que ya los pone la hoja. */
+  readonly embedded = input(false);
   /** Se escribió algo: el padre relee el detalle. */
   readonly changed = output<string>();
 

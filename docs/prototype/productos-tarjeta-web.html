@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="es-AR" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Productos — rediseño de la tarjeta (web y tablet)</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css" />
+<style>
+:root[data-theme='light'] {
+  --bg:#f5f6f8; --surface:#fff; --surface-2:#f1f2f5; --border:rgba(20,22,40,.12); --border-strong:rgba(20,22,40,.22);
+  --text:#1a1c2e; --text-2:#5d6373; --text-3:#9aa0ad; --brand:#5b54e6; --brand-bg:#ecebfd; --brand-contrast:#fff;
+  --ok:#1d9e75; --ok-bg:#e1f5ee; --warn:#ba7517; --warn-bg:#faeeda; --err:#d04444; --err-bg:#fcebeb;
+  --ml:#e6b800; --ml-bg:#fdf7dc; --tn:#2c6ecb; --tn-bg:#e6effb; --shadow-pop:0 8px 28px rgba(20,22,40,.12); --page:#dfe2e8;
+}
+:root[data-theme='dark'] {
+  --bg:#0e1017; --surface:#171a22; --surface-2:#1f232d; --border:rgba(255,255,255,.11); --border-strong:rgba(255,255,255,.2);
+  --text:#e8eaf0; --text-2:#a2a8b5; --text-3:#6a7180; --brand:#8b85ff; --brand-bg:#26233f; --brand-contrast:#fff;
+  --ok:#5dcaa5; --ok-bg:#0f3a30; --warn:#efa83a; --warn-bg:#3a2a0e; --err:#e07a7a; --err-bg:#3a1414;
+  --ml:#f2cc33; --ml-bg:#2e2a12; --tn:#6aa0ef; --tn-bg:#14243c; --shadow-pop:0 8px 28px rgba(0,0,0,.5); --page:#05060a;
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--page); color:var(--text); font-family:-apple-system,'Inter',system-ui,sans-serif; font-size:13px; }
+button, input { font:inherit; color:inherit; }
+.num { font-variant-numeric:tabular-nums; }
+.muted { color:var(--text-3); }
+
+/* Encabezado del prototipo */
+.top { max-width:1340px; margin:0 auto; padding:22px 20px 8px; display:flex; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+.top h1 { margin:0; font-size:18px; font-weight:500; }
+.top p { margin:5px 0 0; font-size:12.5px; color:var(--text-2); max-width:760px; line-height:1.5; }
+.ctrls { display:flex; gap:8px; align-items:flex-start; flex-wrap:wrap; }
+.seg { display:inline-flex; background:var(--surface); border:.5px solid var(--border); border-radius:10px; padding:3px; gap:2px; }
+.seg button { border:0; background:none; padding:6px 11px; border-radius:7px; cursor:pointer; font-size:12.5px; color:var(--text-2); }
+.seg button.on { background:var(--brand-bg); color:var(--brand); font-weight:500; }
+.opts { max-width:1340px; margin:0 auto; padding:8px 20px 0; }
+.opt-intro { background:var(--surface); border:.5px solid var(--border); border-radius:12px; padding:12px 14px; margin-bottom:14px; }
+.opt-intro h2 { margin:0 0 4px; font-size:14.5px; font-weight:600; }
+.opt-intro p { margin:0; font-size:12.5px; color:var(--text-2); line-height:1.55; }
+.opt-intro ul { margin:6px 0 0; padding-left:18px; font-size:12.5px; color:var(--text-2); line-height:1.55; }
+
+/* Marco del navegador */
+.frame-wrap { display:flex; justify-content:center; padding-bottom:40px; }
+.frame { width:1280px; max-width:100%; background:var(--bg); border-radius:12px; border:.5px solid var(--border-strong); overflow:hidden; box-shadow:var(--shadow-pop); container-type:inline-size; transition:width .25s; }
+.frame.tablet { width:820px; }
+.chrome { height:30px; background:var(--surface-2); display:flex; align-items:center; gap:6px; padding:0 12px; border-bottom:.5px solid var(--border); }
+.chrome span { width:10px; height:10px; border-radius:50%; background:var(--border-strong); }
+.chrome em { margin-left:10px; font-style:normal; font-size:11px; color:var(--text-3); }
+.app { display:flex; min-height:640px; }
+.side { width:200px; flex-shrink:0; background:var(--surface); border-right:.5px solid var(--border); padding:14px 10px; display:flex; flex-direction:column; gap:3px; }
+.side b { font-size:13px; padding:0 8px 10px; }
+.side a { font-size:12.5px; color:var(--text-2); padding:6px 8px; border-radius:7px; display:flex; gap:8px; align-items:center; }
+.side a.on { background:var(--brand-bg); color:var(--brand); font-weight:500; }
+.side a i { font-size:16px; }
+@container (max-width: 900px) { .side { width:56px; } .side b, .side a span { display:none; } .side a { justify-content:center; } }
+.main { flex:1; min-width:0; padding:18px 20px 24px; }
+.page-h { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; }
+.page-h h3 { margin:0; font-size:19px; font-weight:600; }
+.btn { border:.5px solid var(--border); background:var(--surface); border-radius:8px; padding:6px 11px; font-size:12.5px; display:inline-flex; gap:6px; align-items:center; cursor:pointer; white-space:nowrap; }
+.btn.primary { background:var(--brand); color:var(--brand-contrast); border-color:transparent; }
+.btn.ghost { border-color:transparent; background:none; color:var(--text-2); }
+.btn.sm { padding:4px 8px; font-size:12px; }
+.icon-btn { border:0; background:none; width:28px; height:28px; border-radius:7px; display:inline-grid; place-items:center; color:var(--text-3); cursor:pointer; font-size:16px; }
+.icon-btn:hover { background:var(--surface-2); color:var(--text-2); }
+.toolbar { display:flex; gap:8px; align-items:center; margin-bottom:12px; flex-wrap:wrap; }
+.search { flex:1; min-width:200px; position:relative; }
+.search i { position:absolute; left:10px; top:8px; color:var(--text-3); }
+.search input { width:100%; padding:7px 10px 7px 30px; border:.5px solid var(--border); border-radius:9px; background:var(--surface); }
+.fchip { border:.5px solid var(--border); background:var(--surface); border-radius:14px; padding:4px 10px; font-size:12px; color:var(--text-2); display:inline-flex; gap:5px; align-items:center; }
+.fchip.on { background:var(--brand-bg); color:var(--brand); border-color:transparent; font-weight:500; }
+.fchip small { font-size:10.5px; background:var(--surface-2); border-radius:6px; padding:0 5px; }
+
+.badge { font-size:11px; font-weight:500; padding:2px 7px; border-radius:6px; display:inline-flex; align-items:center; gap:4px; white-space:nowrap; line-height:1.5; }
+.badge i { font-size:12px; }
+.badge.ok { background:var(--ok-bg); color:var(--ok); }
+.badge.warn { background:var(--warn-bg); color:var(--warn); }
+.badge.err { background:var(--err-bg); color:var(--err); }
+.badge.busy { background:var(--brand-bg); color:var(--brand); }
+.badge.plain { background:var(--surface-2); color:var(--text-2); }
+button.badge { border:0; cursor:pointer; }
+.dot { display:inline-block; width:8px; height:8px; border-radius:2px; flex-shrink:0; }
+.dot.ml { background:var(--ml); } .dot.tn { background:var(--tn); }
+.thumb { width:44px; height:44px; border-radius:10px; flex-shrink:0; position:relative; }
+.thumb.sm { width:36px; height:36px; border-radius:8px; }
+.p1 { background:linear-gradient(135deg,#f6c1d0,#e98fae); }
+.p2 { background:linear-gradient(135deg,#c9c6f6,#8c86e8); }
+.p3 { background:linear-gradient(135deg,#bfe3d5,#7cc4a8); }
+.p4 { background:linear-gradient(135deg,#cfe1f7,#86aee3); }
+.money { display:inline-flex; align-items:center; border:.5px solid var(--border); border-radius:7px; background:var(--surface); padding:0 8px; height:30px; gap:3px; }
+.money span { color:var(--text-3); font-size:12px; }
+.money input { border:0; background:none; width:78px; text-align:right; outline:none; font-variant-numeric:tabular-nums; }
+.money.dirty { border-color:var(--brand); box-shadow:0 0 0 3px var(--brand-bg); }
+.stockn { font-size:15px; font-weight:600; font-variant-numeric:tabular-nums; }
+.stockn.zero { color:var(--err); } .stockn.warn { color:var(--warn); }
+.lbl { font-size:10.5px; text-transform:uppercase; letter-spacing:.04em; color:var(--text-3); font-weight:600; }
+
+/* Opciones de venta Full (compartido) */
+.full-line { display:flex; gap:6px 14px; flex-wrap:wrap; align-items:baseline; font-size:12px; color:var(--text-2); }
+.full-line b { color:var(--text); font-weight:600; font-variant-numeric:tabular-nums; }
+.full-line .next { color:var(--brand); }
+.full-line i { color:var(--brand); }
+
+/* ========== Opción A: tabla compacta ========== */
+.tbl { background:var(--surface); border:.5px solid var(--border); border-radius:12px; overflow:hidden; }
+.tr { display:grid; grid-template-columns: 26px minmax(240px,1fr) 150px 150px 150px 92px; align-items:center; gap:12px; padding:10px 14px; border-top:.5px solid var(--border); }
+.tr.head { border-top:0; padding:8px 14px; background:var(--surface-2); }
+.tr.head > div { font-size:10.5px; text-transform:uppercase; letter-spacing:.04em; color:var(--text-3); font-weight:600; display:flex; gap:5px; align-items:center; }
+.tr .prod { display:flex; gap:10px; align-items:center; min-width:0; }
+.tr .prod-t { font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tr .prod-s { margin-top:3px; display:flex; gap:5px; flex-wrap:wrap; align-items:center; color:var(--text-2); font-size:11.5px; }
+.tr .sku { font-family:ui-monospace,Menlo,monospace; font-size:11px; color:var(--text-3); }
+.tr .cell-ch { display:flex; flex-direction:column; gap:3px; }
+.tr .cell-ch small { font-size:11px; color:var(--text-3); }
+.tr .stock-cell { display:flex; flex-direction:column; gap:4px; align-items:flex-start; }
+.tr .stock-pair { display:flex; gap:10px; align-items:center; }
+.tr .stock-pair span { display:inline-flex; gap:4px; align-items:center; }
+.tr .acts { display:flex; justify-content:flex-end; }
+.tr.sub { grid-template-columns: 26px 1fr; padding:0 14px 10px; border-top:0; }
+.tr.sub .full-box { grid-column:2; background:var(--surface-2); border-radius:8px; padding:7px 10px; display:flex; gap:8px 18px; flex-wrap:wrap; align-items:center; }
+.tr.dirty-bar { grid-template-columns: 26px 1fr; border-top:0; padding:0 14px 10px; }
+.tr.dirty-bar > div { grid-column:2; display:flex; justify-content:flex-end; gap:6px; }
+.tbl-foot { display:flex; justify-content:space-between; align-items:center; padding:10px 14px; border-top:.5px solid var(--border); font-size:12px; color:var(--text-2); }
+@container (max-width: 900px) {
+  .tr { grid-template-columns: 22px minmax(170px,1fr) 118px 118px 104px 34px; gap:8px; padding:10px 10px; }
+  .tr.head { padding:8px 10px; }
+  .tr .money input { width:62px; }
+  .tr .cell-ch small { display:none; }
+  .tr .acts .icon-btn:not(.more) { display:none; }
+  .tr.sub, .tr.dirty-bar { grid-template-columns:22px 1fr; padding:0 10px 10px; }
+}
+.icon-btn.more { display:none; }
+@container (max-width: 900px) { .icon-btn.more { display:inline-grid; } }
+
+/* ========== Opción B: tarjeta en columnas ========== */
+.cards { display:flex; flex-direction:column; gap:10px; }
+.card { background:var(--surface); border:.5px solid var(--border); border-radius:12px; overflow:hidden; }
+.card.desync { border-color:color-mix(in srgb, var(--warn) 45%, transparent); }
+.card-h { display:flex; gap:12px; align-items:center; padding:12px 14px; }
+.card-h .id { flex:1; min-width:0; }
+.card-h .t { font-weight:600; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.card-h .s { margin-top:4px; display:flex; gap:6px; flex-wrap:wrap; align-items:center; font-size:11.5px; color:var(--text-2); }
+.card-h .sku { font-family:ui-monospace,Menlo,monospace; font-size:11px; background:var(--surface-2); border-radius:5px; padding:1px 6px; color:var(--text-2); }
+.card-h .right { display:flex; gap:2px; align-items:center; }
+.card-b { display:grid; grid-template-columns: 1fr 1fr 232px; border-top:.5px solid var(--border); }
+.col { padding:12px 14px; display:flex; flex-direction:column; gap:8px; min-width:0; }
+.col + .col { border-left:.5px solid var(--border); }
+.col-h { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600; }
+.col-h .pub { font-weight:400; color:var(--text-3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:11.5px; }
+.col.ml { box-shadow: inset 0 2px 0 var(--ml); }
+.col.tn { box-shadow: inset 0 2px 0 var(--tn); }
+.col-row { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+.col-row .k { font-size:11.5px; color:var(--text-2); }
+.col.stock { background:var(--surface-2); }
+.stepper { display:flex; align-items:center; gap:6px; }
+.stepper button { width:28px; height:28px; border:.5px solid var(--border); background:var(--surface); border-radius:7px; cursor:pointer; }
+.stepper input { width:52px; height:28px; text-align:center; border:.5px solid var(--border); border-radius:7px; background:var(--surface); font-variant-numeric:tabular-nums; }
+.opt-tiles { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+.opt-tile { border:.5px solid var(--border); border-radius:8px; padding:6px 8px; display:flex; flex-direction:column; gap:1px; }
+.opt-tile.full { border-color:color-mix(in srgb, var(--brand) 40%, transparent); background:color-mix(in srgb, var(--brand-bg) 60%, transparent); }
+.opt-tile .k { font-size:10.5px; color:var(--text-2); display:flex; gap:4px; align-items:center; }
+.opt-tile .k i { color:var(--brand); }
+.opt-tile b { font-size:13px; font-variant-numeric:tabular-nums; }
+.opt-tile small { font-size:10.5px; color:var(--text-3); }
+.opt-tile small.next { color:var(--brand); }
+.card-f { border-top:.5px solid var(--border); padding:8px 14px; display:flex; justify-content:flex-end; gap:8px; background:var(--brand-bg); align-items:center; font-size:12px; color:var(--brand); }
+.card-f span { flex:1; }
+@container (max-width: 900px) {
+  .card-b { grid-template-columns: 1fr 1fr; }
+  .col.stock { grid-column: 1 / -1; border-left:0; border-top:.5px solid var(--border); flex-direction:row; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+  .col.stock .lbl-wrap { display:flex; gap:8px; align-items:center; }
+  .col-h .pub { display:none; }
+}
+
+/* ========== Opción C: lista + panel ========== */
+.split { display:grid; grid-template-columns: minmax(0,1fr) 360px; gap:14px; align-items:start; position:relative; }
+.list { background:var(--surface); border:.5px solid var(--border); border-radius:12px; overflow:hidden; }
+.lrow { display:grid; grid-template-columns: 44px minmax(0,1fr) 92px 92px 64px; gap:12px; align-items:center; padding:10px 14px; border-top:.5px solid var(--border); cursor:pointer; }
+.lrow:first-child { border-top:0; }
+.lrow.sel { background:var(--brand-bg); box-shadow: inset 3px 0 0 var(--brand); }
+.lrow .t { font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.lrow .s { margin-top:3px; display:flex; gap:5px; flex-wrap:wrap; align-items:center; font-size:11.5px; color:var(--text-2); }
+.lrow .sku { font-family:ui-monospace,Menlo,monospace; font-size:11px; color:var(--text-3); }
+.lrow .pr { font-size:12.5px; font-variant-numeric:tabular-nums; display:flex; gap:5px; align-items:center; justify-content:flex-end; }
+.lrow .st { text-align:right; }
+.lrow .st small { display:block; font-size:10.5px; color:var(--text-3); }
+.lhead { display:grid; grid-template-columns: 44px minmax(0,1fr) 92px 92px 64px; gap:12px; padding:8px 14px; background:var(--surface-2); font-size:10.5px; text-transform:uppercase; letter-spacing:.04em; color:var(--text-3); font-weight:600; }
+.lhead > div:nth-child(n+3) { text-align:right; }
+.panel { background:var(--surface); border:.5px solid var(--border); border-radius:12px; position:sticky; top:12px; overflow:hidden; }
+.panel-h { display:flex; gap:10px; padding:14px; align-items:flex-start; border-bottom:.5px solid var(--border); }
+.panel-h .t { font-weight:600; font-size:14px; }
+.panel-h .s { font-size:11.5px; color:var(--text-2); margin-top:3px; display:flex; gap:5px; flex-wrap:wrap; }
+.panel-sec { padding:12px 14px; border-bottom:.5px solid var(--border); display:flex; flex-direction:column; gap:9px; }
+.panel-sec:last-child { border-bottom:0; }
+.ch-pair { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.ch-box { border:.5px solid var(--border); border-radius:9px; padding:8px 10px; }
+.ch-box .k { font-size:11.5px; color:var(--text-2); display:flex; gap:5px; align-items:center; }
+.ch-box .v { font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; margin-top:2px; }
+.ch-box.warn .v { color:var(--warn); }
+.prow { display:flex; justify-content:space-between; align-items:center; }
+.prow .k { display:flex; gap:6px; align-items:center; font-size:12.5px; }
+.links { display:flex; flex-direction:column; }
+.links a { display:flex; gap:9px; align-items:center; padding:8px 0; font-size:12.5px; color:var(--text); border-top:.5px solid var(--border); }
+.links a:first-child { border-top:0; }
+.links a i:first-child { color:var(--text-2); font-size:16px; }
+.links a .r { margin-left:auto; color:var(--text-3); font-size:12px; display:flex; gap:4px; align-items:center; }
+.scrim { display:none; }
+@container (max-width: 900px) {
+  .split { grid-template-columns: 1fr; }
+  .lrow, .lhead { grid-template-columns: 40px minmax(0,1fr) 82px 82px 56px; gap:10px; }
+  .panel { position:absolute; right:-6px; top:-6px; width:360px; box-shadow:var(--shadow-pop); z-index:3; }
+  .scrim { display:block; position:absolute; inset:-6px; background:rgba(10,12,20,.25); border-radius:12px; z-index:2; }
+}
+</style>
+</head>
+<body>
+<div class="top">
+  <div>
+    <h1>Productos: rediseño de la tarjeta (escritorio y tablet)</h1>
+    <p>Hoy cada producto es una caja con otra caja por canal, cada una con su barra de color, la foto y el título repetidos,
+       y los chips (pack, depósito, Full, proveedor) amontonados en el encabezado. Abajo hay tres caminos, con los mismos
+       cuatro productos: uno con envío a Full, uno con stock distinto, uno sin stock y una variante. El celular no cambia.</p>
+  </div>
+  <div class="ctrls">
+    <div class="seg" id="optSeg">
+      <button data-opt="a" class="on">A · Tabla</button>
+      <button data-opt="b">B · Tarjeta en columnas</button>
+      <button data-opt="c">C · Lista + panel</button>
+    </div>
+    <div class="seg" id="widthSeg">
+      <button data-w="desk" class="on"><i class="ti ti-device-desktop"></i> Escritorio</button>
+      <button data-w="tablet"><i class="ti ti-device-ipad-horizontal"></i> Tablet</button>
+    </div>
+    <div class="seg" id="themeSeg">
+      <button data-t="light" class="on"><i class="ti ti-sun"></i></button>
+      <button data-t="dark"><i class="ti ti-moon"></i></button>
+    </div>
+  </div>
+</div>
+
+<div class="opts"><div class="opt-intro" id="intro"></div></div>
+
+<div class="frame-wrap">
+  <div class="frame" id="frame">
+    <div class="chrome"><span></span><span></span><span></span><em>zona-cuaderno-hub / productos</em></div>
+    <div class="app">
+      <nav class="side">
+        <b>Zona Cuaderno</b>
+        <a><i class="ti ti-package"></i><span>Para preparar</span></a>
+        <a class="on"><i class="ti ti-box"></i><span>Productos</span></a>
+        <a><i class="ti ti-tag"></i><span>Actualizar precios</span></a>
+        <a><i class="ti ti-truck-delivery"></i><span>Pedidos</span></a>
+        <a><i class="ti ti-bell"></i><span>Alertas</span></a>
+      </nav>
+      <main class="main">
+        <div class="page-h"><h3>Productos</h3><button class="btn"><i class="ti ti-refresh"></i> Actualizar</button></div>
+        <div class="toolbar">
+          <div class="search"><i class="ti ti-search"></i><input placeholder="Buscar por nombre o SKU" /></div>
+          <span class="fchip on">Todos <small>4</small></span>
+          <span class="fchip">Stock distinto <small>1</small></span>
+          <span class="fchip">Sin stock <small>1</small></span>
+          <span class="fchip"><i class="ti ti-adjustments-horizontal"></i> Filtros</span>
+        </div>
+        <div id="view"></div>
+      </main>
+    </div>
+  </div>
+</div>
+
+<script>
+const P = [
+  { id:1, thumb:'p1', title:'Repuesto A4 Liso', variant:null, sku:'LISO', mlPub:'[test] Repuesto A4 Liso', tnPub:'Repuesto A4 (Lisa)',
+    ml:{price:36000, stock:54}, tn:{price:30000, stock:54}, pack:null, dep:0, supplier:'Punto Cero', alert:true,
+    full:{ label:'a mandar 12', editable:true, opts:[
+      { kind:'full', label:'Venta Full', price:38900, next:41200, note:'Vende con tu stock hasta que ML reciba la mercadería' },
+      { kind:'normal', label:'Venta normal', price:36000, note:'54 u. compartidas · sincroniza con TN' } ] } },
+  { id:2, thumb:'p2', title:'Agenda Aura 2027', variant:'Pastel', sku:'AURA-PAS', mlPub:'Agenda Aura 2027 Semanal', tnPub:'Agenda Aura 2027',
+    ml:{price:54100, stock:8}, tn:{price:49900, stock:6}, pack:'Agendas Aura', dep:12, supplier:'Punto Cero', alert:true, full:null, dirty:true },
+  { id:3, thumb:'p3', title:'Cuaderno Mármol rosa', variant:'Rayado', sku:'39000', mlPub:'Cuaderno Mármol Rosa Tapa Dura', tnPub:'Cuaderno Mármol rosa',
+    ml:{price:12500, stock:0}, tn:{price:11000, stock:0}, pack:null, dep:24, supplier:null, alert:true, full:null },
+  { id:4, thumb:'p4', title:'Carpeta escolar N°3', variant:'Azul', sku:'V100-AZ', mlPub:'Carpeta Escolar N3 3 Anillos', tnPub:'Carpeta escolar N°3',
+    ml:{price:8900, stock:14}, tn:{price:8200, stock:14}, pack:null, dep:0, supplier:'Escolar', alert:false, full:null },
+];
+const $ = (n) => '$ ' + n.toLocaleString('es-AR');
+const state = (p) => p.ml.stock !== p.tn.stock ? 'diff' : p.ml.stock === 0 ? 'zero' : 'same';
+const stateBadge = (p) => ({ diff:'<span class="badge warn"><i class="ti ti-alert-triangle"></i>Stock distinto</span>',
+  zero:'<span class="badge err">Sin stock</span>', same:'<span class="badge ok"><i class="ti ti-check"></i>Mismo stock</span>' })[state(p)];
+const chips = (p, opts = {}) => [
+  p.pack ? `<span class="badge busy"><i class="ti ti-box"></i>${p.pack}</span>` : '',
+  p.dep ? `<span class="badge plain" title="En el depósito Marañón"><i class="ti ti-building-warehouse"></i>${p.dep}</span>` : '',
+  p.full ? `<button class="badge busy" title="Tocá para cambiar las unidades"><i class="ti ti-truck"></i>Full · ${p.full.label}${p.full.editable ? ' <i class=\'ti ti-pencil\'></i>' : ''}</button>` : '',
+  opts.supplier && p.supplier ? `<span class="badge plain"><i class="ti ti-building-store"></i>${p.supplier}</span>` : '',
+].join('');
+const money = (v, dirty) => `<label class="money${dirty ? ' dirty' : ''}"><span>$</span><input value="${v.toLocaleString('es-AR')}" /></label>`;
+const stockCls = (n, p) => n === 0 ? 'zero' : state(p) === 'diff' ? 'warn' : '';
+
+/* ---------- A ---------- */
+function viewA() {
+  const rows = P.map((p) => {
+    const st = state(p);
+    const stock = st === 'diff'
+      ? `<div class="stock-pair"><span><i class="dot ml"></i><b class="stockn warn">${p.ml.stock}</b></span><span><i class="dot tn"></i><b class="stockn warn">${p.tn.stock}</b></span></div><button class="btn sm"><i class="ti ti-arrows-exchange"></i>Igualar…</button>`
+      : `<b class="stockn ${st === 'zero' ? 'zero' : ''}">${p.ml.stock}</b><small class="muted" style="font-size:11px">${st === 'zero' ? 'sin stock en los dos' : 'en los dos'}</small>`;
+    const sub = p.full ? `<div class="tr sub"><div class="full-box">${p.full.opts.map(o => `
+        <span class="full-line"><i class="ti ${o.kind === 'full' ? 'ti-truck' : 'ti-building-store'}"></i>${o.label} <b>${$(o.price)}</b>
+        ${o.next ? `<span class="next">→ ${$(o.next)} al activarse Full</span>` : ''}<span class="muted">${o.note}</span></span>`).join('')}</div></div>` : '';
+    const dirty = p.dirty ? `<div class="tr dirty-bar"><div><span class="muted" style="font-size:12px;margin-right:auto">Cambiaste el precio de ML</span><button class="btn sm ghost">Descartar</button><button class="btn sm primary">Guardar precio</button></div></div>` : '';
+    return `<div class="tr">
+      <input type="checkbox" />
+      <div class="prod"><div class="thumb sm ${p.thumb}"></div><div style="min-width:0">
+        <div class="prod-t">${p.title}${p.variant ? ` <span class="muted" style="font-weight:400">· ${p.variant}</span>` : ''}</div>
+        <div class="prod-s"><span class="sku">${p.sku}</span>${chips(p)}</div></div></div>
+      <div class="cell-ch">${money(p.ml.price, p.dirty)}<small>${p.mlPub}</small></div>
+      <div class="cell-ch">${money(p.tn.price)}<small>${p.tnPub}</small></div>
+      <div class="stock-cell">${stock}</div>
+      <div class="acts"><button class="icon-btn" title="Historial"><i class="ti ti-history"></i></button><button class="icon-btn" title="Alerta"><i class="ti ti-bell${p.alert ? '' : '-off'}"></i></button><button class="icon-btn" title="Más"><i class="ti ti-dots"></i></button><button class="icon-btn more"><i class="ti ti-dots-vertical"></i></button></div>
+    </div>${sub}${dirty}`;
+  }).join('');
+  return `<div class="tbl">
+    <div class="tr head"><div><input type="checkbox" /></div><div>Producto</div><div><i class="dot ml"></i>Precio ML</div><div><i class="dot tn"></i>Precio TN</div><div>Stock</div><div></div></div>
+    ${rows}
+    <div class="tbl-foot"><span>4 productos · 76 u. en stock</span><span>Seleccioná para asignar proveedor o sincronizar varios</span></div>
+  </div>`;
+}
+
+/* ---------- B ---------- */
+function viewB() {
+  return `<div class="cards">${P.map((p) => {
+    const st = state(p);
+    const fullTiles = p.full ? `<div class="opt-tiles">${p.full.opts.map(o => `
+      <div class="opt-tile ${o.kind}"><span class="k"><i class="ti ${o.kind === 'full' ? 'ti-truck' : 'ti-building-store'}"></i>${o.label}</span>
+      <b>${$(o.price)}</b>${o.next ? `<small class="next">→ ${$(o.next)} al activarse</small>` : `<small>${o.kind === 'normal' ? 'sincroniza con TN' : ''}</small>`}</div>`).join('')}</div>` : '';
+    return `<div class="card ${st === 'diff' ? 'desync' : ''}">
+      <div class="card-h">
+        <input type="checkbox" />
+        <div class="thumb ${p.thumb}"></div>
+        <div class="id">
+          <div class="t">${p.title}${p.variant ? ` <span class="muted" style="font-weight:400">· ${p.variant}</span>` : ''}</div>
+          <div class="s"><span class="sku">${p.sku}</span>${chips(p, { supplier:true })}</div>
+        </div>
+        <div class="right">${stateBadge(p)}<button class="icon-btn"><i class="ti ti-history"></i></button><button class="icon-btn"><i class="ti ti-bell${p.alert ? '' : '-off'}"></i></button><button class="icon-btn"><i class="ti ti-dots"></i></button></div>
+      </div>
+      <div class="card-b">
+        <div class="col ml">
+          <div class="col-h"><i class="dot ml"></i>Mercado Libre <span class="pub">· ${p.mlPub}</span></div>
+          <div class="col-row"><span class="k">Precio</span>${money(p.ml.price, p.dirty)}</div>
+          <div class="col-row"><span class="k">Stock</span><b class="stockn ${stockCls(p.ml.stock, p)}">${p.ml.stock}</b></div>
+          ${fullTiles}
+        </div>
+        <div class="col tn">
+          <div class="col-h"><i class="dot tn"></i>Tienda Nube <span class="pub">· ${p.tnPub}</span></div>
+          <div class="col-row"><span class="k">Precio</span>${money(p.tn.price)}</div>
+          <div class="col-row"><span class="k">Stock</span><b class="stockn ${stockCls(p.tn.stock, p)}">${p.tn.stock}</b></div>
+        </div>
+        <div class="col stock">
+          <div class="lbl-wrap"><span class="lbl">Dejar los dos en</span></div>
+          <div class="stepper"><button>−</button><input class="num" value="${Math.max(p.ml.stock, p.tn.stock)}" /><button>+</button></div>
+          <button class="btn ${st === 'diff' ? 'primary' : ''}"><i class="ti ti-refresh"></i>Sincronizar stock</button>
+        </div>
+      </div>
+      ${p.dirty ? `<div class="card-f"><span><i class="ti ti-pencil"></i> Cambiaste el precio de ML</span><button class="btn sm ghost">Descartar</button><button class="btn sm primary">Actualizar precios</button></div>` : ''}
+    </div>`;
+  }).join('')}</div>`;
+}
+
+/* ---------- C ---------- */
+let selC = 1;
+function viewC() {
+  const p = P.find(x => x.id === selC);
+  const st = state(p);
+  const list = P.map((x) => {
+    const s = state(x);
+    const stock = s === 'diff'
+      ? `<b class="stockn warn" style="font-size:13px">${x.ml.stock} · ${x.tn.stock}</b><small>distinto</small>`
+      : `<b class="stockn ${s === 'zero' ? 'zero' : ''}">${x.ml.stock}</b><small>en los dos</small>`;
+    return `<div class="lrow ${x.id === selC ? 'sel' : ''}" data-sel="${x.id}">
+      <div class="thumb sm ${x.thumb}"></div>
+      <div style="min-width:0"><div class="t">${x.title}${x.variant ? ` <span class="muted" style="font-weight:400">· ${x.variant}</span>` : ''}</div>
+        <div class="s"><span class="sku">${x.sku}</span>${chips(x)}</div></div>
+      <div class="pr"><i class="dot ml"></i>${$(x.ml.price)}</div>
+      <div class="pr"><i class="dot tn"></i>${$(x.tn.price)}</div>
+      <div class="st">${stock}</div>
+    </div>`;
+  }).join('');
+  const full = p.full ? `<div class="panel-sec">
+      <div class="prow"><span class="lbl">Envío a Full</span><button class="btn sm"><i class="ti ti-pencil"></i>Cambiar envío</button></div>
+      <div class="opt-tiles">${p.full.opts.map(o => `<div class="opt-tile ${o.kind}"><span class="k"><i class="ti ${o.kind === 'full' ? 'ti-truck' : 'ti-building-store'}"></i>${o.label}</span><b>${$(o.price)}</b>${o.next ? `<small class="next">→ ${$(o.next)} al activarse</small>` : `<small>${o.kind === 'normal' ? 'sincroniza con TN' : ''}</small>`}</div>`).join('')}</div>
+    </div>` : '';
+  const panel = `<aside class="panel">
+    <div class="panel-h"><div class="thumb ${p.thumb}"></div><div style="flex:1;min-width:0">
+      <div class="t">${p.title}${p.variant ? ` · ${p.variant}` : ''}</div>
+      <div class="s"><span class="sku" style="font-family:ui-monospace,Menlo,monospace">${p.sku}</span>${stateBadge(p)}</div></div>
+      <button class="icon-btn" data-close><i class="ti ti-x"></i></button></div>
+    <div class="panel-sec">
+      <span class="lbl">Stock</span>
+      <div class="ch-pair">
+        <div class="ch-box ${st === 'diff' ? 'warn' : ''}"><span class="k"><i class="dot ml"></i>Mercado Libre</span><div class="v">${p.ml.stock} <small class="muted" style="font-size:12px;font-weight:400">u.</small></div></div>
+        <div class="ch-box ${st === 'diff' ? 'warn' : ''}"><span class="k"><i class="dot tn"></i>Tienda Nube</span><div class="v">${p.tn.stock} <small class="muted" style="font-size:12px;font-weight:400">u.</small></div></div>
+      </div>
+      <div class="prow"><span class="k" style="color:var(--text-2)">Dejar los dos en</span><div class="stepper"><button>−</button><input class="num" value="${Math.max(p.ml.stock, p.tn.stock)}" /><button>+</button></div></div>
+      <button class="btn ${st === 'diff' ? 'primary' : ''}" style="justify-content:center"><i class="ti ti-refresh"></i>Sincronizar stock</button>
+    </div>
+    <div class="panel-sec">
+      <span class="lbl">Precio</span>
+      <div class="prow"><span class="k"><i class="dot ml"></i>ML</span>${money(p.ml.price, p.dirty)}</div>
+      <div class="prow"><span class="k"><i class="dot tn"></i>TN</span>${money(p.tn.price)}</div>
+      <button class="btn ${p.dirty ? 'primary' : ''}" style="justify-content:center"><i class="ti ti-currency-dollar"></i>Actualizar precios</button>
+    </div>
+    ${full}
+    <div class="panel-sec links">
+      <a><i class="ti ti-history"></i>Historial de stock y precio<span class="r"><i class="ti ti-chevron-right"></i></span></a>
+      <a><i class="ti ti-bell"></i>Alerta de stock<span class="r">${p.alert ? 'avisa con 3' : 'sin alerta'}<i class="ti ti-chevron-right"></i></span></a>
+      <a><i class="ti ti-building-store"></i>Proveedor<span class="r">${p.supplier || 'sin proveedor'}<i class="ti ti-chevron-right"></i></span></a>
+      ${p.pack ? `<a><i class="ti ti-box"></i>Pack<span class="r">${p.pack}<i class="ti ti-chevron-right"></i></span></a>` : ''}
+      ${p.dep ? `<a><i class="ti ti-building-warehouse"></i>Depósito Marañón<span class="r">${p.dep} u.<i class="ti ti-chevron-right"></i></span></a>` : ''}
+    </div>
+  </aside>`;
+  return `<div class="split"><div class="list"><div class="lhead"><div></div><div>Producto</div><div>ML</div><div>TN</div><div>Stock</div></div>${list}</div>${selC ? '<div class="scrim" data-close></div>' + panel : ''}</div>`;
+}
+
+const INTRO = {
+  a: `<h2>A · Tabla compacta</h2><p>Un renglón por producto, con columnas fijas: producto, precio ML, precio TN, stock y acciones. El título y la foto aparecen una vez, y el nombre de cada publicación va en chiquito debajo de su precio.</p>
+      <ul><li>Lo que necesita atención salta a la vista: stock distinto en ámbar con "Igualar…", sin stock en rojo.</li>
+      <li>Las dos opciones de venta de Full son una línea fina debajo del producto, solo cuando hay envío a Full.</li>
+      <li>Editar un precio muestra "Guardar precio" en ese renglón, no un botón fijo en cada tarjeta.</li>
+      <li>Tablet: se esconden los nombres de las publicaciones y las acciones pasan a un menú ⋮.</li></ul>
+      <p style="margin-top:6px"><b>Ventaja:</b> entran 10–12 productos por pantalla. <b>Contra:</b> el stock se iguala desde un menú, no con el +/− a la vista.</p>`,
+  b: `<h2>B · Tarjeta en columnas</h2><p>Sigue siendo una tarjeta, pero plana: arriba el producto una sola vez (foto, título, SKU, chips y estado) y abajo tres columnas lado a lado, ML · TN · stock. La identidad del canal es una rayita de color arriba de su columna, no una barra con título.</p>
+      <ul><li>El +/− para dejar los dos en un número queda a la vista, en su columna (como la hoja del celu).</li>
+      <li>Full: dos mosaicos dentro de la columna de ML, con el precio de hoy y el que se pone al activarse.</li>
+      <li>"Actualizar precios" aparece abajo solo si cambiaste un precio.</li>
+      <li>Tablet: ML y TN siguen lado a lado; el stock baja a una franja de ancho completo.</li></ul>
+      <p style="margin-top:6px"><b>Ventaja:</b> es la más parecida a hoy, así que no hay que reaprender nada. <b>Contra:</b> entran 3–4 productos por pantalla.</p>`,
+  c: `<h2>C · Lista + panel</h2><p>La lista es igual a la del celu pero con las columnas de precio a la vista. Al tocar un producto, a la derecha se abre un panel con lo mismo que la hoja del celu: stock con +/−, precios, envío a Full y los accesos a historial, alerta, proveedor, pack y depósito.</p>
+      <ul><li>Una sola forma de trabajar en celu, tablet y compu.</li>
+      <li>La lista queda liviana: lo pesado (editar) va en el panel del producto elegido.</li>
+      <li>Tablet: el panel se abre por encima de la lista (tocá un producto para verlo).</li></ul>
+      <p style="margin-top:6px"><b>Ventaja:</b> la lista es la más limpia y se aprende una sola vez. <b>Contra:</b> para cambiar algo hace falta un clic más, y no se pueden editar dos productos a la vez.</p>`,
+};
+
+let opt = 'a';
+function render() {
+  document.getElementById('intro').innerHTML = INTRO[opt];
+  document.getElementById('view').innerHTML = opt === 'a' ? viewA() : opt === 'b' ? viewB() : viewC();
+}
+document.getElementById('view').addEventListener('click', (e) => {
+  const row = e.target.closest('[data-sel]');
+  if (row) { selC = +row.dataset.sel; render(); return; }
+  if (e.target.closest('[data-close]') && document.getElementById('frame').classList.contains('tablet')) { selC = 0; render(); }
+});
+function seg(id, fn) {
+  document.getElementById(id).addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    document.querySelectorAll('#' + id + ' button').forEach(x => x.classList.toggle('on', x === b));
+    fn(b);
+  });
+}
+seg('optSeg', (b) => { opt = b.dataset.opt; if (!selC) selC = 1; render(); });
+seg('widthSeg', (b) => { document.getElementById('frame').classList.toggle('tablet', b.dataset.w === 'tablet'); if (!selC) selC = 1; render(); });
+seg('themeSeg', (b) => { document.documentElement.dataset.theme = b.dataset.t; });
+render();
+</script>
+</body>
+</html>
