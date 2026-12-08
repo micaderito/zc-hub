@@ -75,6 +75,7 @@ before(async () => {
       },
       approvePendingReturn: async () => syncServiceState.approveResult,
       revertSyncAudit: async () => syncServiceState.revertResult,
+      isFullOptionSale: async () => null,
       onMercadoLibreOrderPaid: async () => syncServiceState.onMlPaidResults,
       onTiendaNubeOrderPaid: async () => syncServiceState.onTnPaidResults,
     },

@@ -305,6 +305,27 @@ export class PrecioStockComponent {
     return out;
   }
 
+  /** Envíos a Full por opción de venta (mismo SKU en ML), por SKU. */
+  private readonly fullPlanBySku = computed(() => {
+    const idx = new Map<string, { label: string; title: string }>();
+    for (const p of this.fullReservesQuery.data()?.plans ?? []) {
+      if (p.status === 'planned') {
+        idx.set(p.sku, { label: `Full · a mandar ${p.units}`, title: `Envío a Full: ${p.units} u. a mandar. El stock queda entero hasta que confirmes "Mandé unidades a Full" en Publicaciones.` });
+      } else if (p.status === 'sent') {
+        idx.set(p.sku, { label: `Full · mandaste ${p.sentUnits ?? p.units}`, title: `Mandaste ${p.sentUnits ?? p.units} u. a Full: esperando que Mercado Libre las reciba.` });
+      } else if (p.status === 'active') {
+        const n = p.fullStock != null ? ` ${p.fullStock}` : '';
+        idx.set(p.sku, { label: `Full${n}`, title: `Full activo${n ? `: ${p.fullStock} u. en el depósito de ML` : ''}. Su stock no se sincroniza con TN; lo tuyo sí.` });
+      }
+    }
+    return idx;
+  });
+
+  getPairFullPlan(pair: { ml: MlRow; tn: TnRow; sku?: string }): { label: string; title: string } | null {
+    const sku = pair.sku || pair.ml.sku || pair.tn.sku;
+    return sku ? (this.fullPlanBySku().get(sku) ?? null) : null;
+  }
+
   /** Reserva abierta en "Repartir stock con Full". */
   readonly fullSplit = signal<FullReserveWithKey | null>(null);
   readonly fullNotice = signal<string | null>(null);

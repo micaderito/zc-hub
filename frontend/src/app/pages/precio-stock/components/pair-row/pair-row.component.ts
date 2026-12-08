@@ -38,6 +38,7 @@ export function pairVariant(pair: { ml: MlRow; tn: TnRow }): string | null {
             @if (variant()) { <span>{{ variant() }}</span> · }<span class="pr-sku">{{ sku() || 'sin SKU' }}</span>
             @if (packName()) { <span class="zc-badge busy pr-pack"><i class="ti ti-box" aria-hidden="true"></i>{{ packName() }}</span> }
             @if (depositoStock() > 0) { <span class="zc-badge pr-pack pr-dep" [title]="depositoStock() + ' u. en el depósito Marañón'"><i class="ti ti-building-warehouse" aria-hidden="true"></i>{{ depositoStock() }}</span> }
+            @if (fullPlan(); as fp) { <span class="zc-badge pr-pack pr-dep" [title]="fp.title"><i class="ti ti-truck" aria-hidden="true"></i>{{ fp.label }}</span> }
             @if (fullStock() != null) { <span class="zc-badge pr-pack pr-dep" [title]="'Publi Full: ' + fullStock() + ' u. propias'"><i class="ti ti-truck" aria-hidden="true"></i>Full {{ fullStock() }}</span> }
           </span>
           <span class="pr-prices"><span class="stock-dot ml"></span>{{ money(priceML()) }} · <span class="stock-dot tn"></span>{{ money(priceTN()) }}</span>
@@ -66,6 +67,8 @@ export class PairRowComponent {
   readonly depositoStock = input(0);
   /** Stock propio de la publi Full del SKU (`null` = sin publi Full con reserva). */
   readonly fullStock = input<number | null>(null);
+  /** Envío a Full por opción de venta: texto corto del chip y su explicación. */
+  readonly fullPlan = input<{ label: string; title: string } | null>(null);
   readonly stockML = input.required<number>();
   readonly stockTN = input.required<number>();
   readonly priceML = input<number>(0);

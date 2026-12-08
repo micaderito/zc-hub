@@ -1,7 +1,7 @@
 /** "Pasar a Full": sugerencia de reparto, armado del pedido y los pasos del job. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { suggestReserve, salesShare, planFullSetup, buildFullSetupPayload, fullSetupUnits, buildCopyBody, runFullSetup, fullReserves, planFullMove, planFullSent, planFullSplit, applyFullWrites } from '../src/services/mlFullSetup.js';
+import { buildOptionBody, suggestReserve, salesShare, planFullSetup, buildFullSetupPayload, fullSetupUnits, buildCopyBody, runFullSetup, fullReserves, planFullMove, planFullSent, planFullSplit, applyFullWrites } from '../src/services/mlFullSetup.js';
 import { buildHubProducts } from '../src/services/hubProductsService.js';
 
 test('suggestReserve: por la parte de ventas, mitad sin datos, al menos 1 de cada lado', () => {
@@ -77,9 +77,11 @@ test('planFullSetup: los ítems de una ficha de User Products son una sola publi
   const plan = planFullSetup(group);
   assert.equal(plan.publications.length, 1);
   assert.equal(plan.publications[0].id, 'fam:Agenda');
-  const payload = buildFullSetupPayload(group, plan, { publicationId: 'fam:Agenda', variants: [{ itemId: 'MLA2', variationId: null, full: true, reserve: 1 }] });
+  const payload = buildFullSetupPayload(group, plan, { publicationId: 'fam:Agenda', variants: [{ itemId: 'MLA2', variationId: null, full: true, units: 1 }] });
   assert.deepEqual(payload.variants.map((v) => v.sku), ['B'], 'solo se toca el ítem elegido');
-  assert.deepEqual(fullSetupUnits(payload), ['copy:B', 'rename:B', 'stock:B']);
+  assert.equal(payload.mode, 'option', 'una ficha de User Products suma una opción de venta, no se copia');
+  assert.equal(payload.variants[0].units, 1);
+  assert.deepEqual(fullSetupUnits(payload), ['option:B', 'plan:B']);
 });
 
 test('buildCopyBody: variación → ítem User Products con su color, fotos y SKU', () => {
@@ -199,6 +201,34 @@ test('runFullSetup: si falla la copia no renombra la original', async () => {
   assert.deepEqual(calls.tasks, []);
 });
 
+test('runFullSetup: si ML cuelga la copia del mismo User Product que la original, no renombra nada', async () => {
+  const { deps, calls } = fakeDeps();
+  const original = await deps.ml.getItem();
+  original.variations[0].user_product_id = 'MLAU1';
+  original.variations[1].user_product_id = 'MLAU2';
+  deps.ml.getItem = async (_t, id) => (id === 'MLNEW1' ? { id, user_product_id: 'MLAU1' } : id === 'MLNEW2' ? { id, user_product_id: 'MLAU9' } : original);
+  const reports = [];
+  const res = await runFullSetup(payloadOf(), { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r]) }, deps);
+  assert.equal(res.ok, 0);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0][0], 'copy:39000');
+  assert.equal(reports[0][1].status, 'error');
+  assert.match(reports[0][1].detail, /mismo producto que la original \(MLAU1\).*cerrá la copia MLNEW1/);
+  assert.deepEqual(calls.skus, [], 'la original sigue con su SKU');
+  assert.deepEqual(calls.tasks, []);
+});
+
+test('runFullSetup: una copia en su propio User Product sigue de largo', async () => {
+  const { deps, calls } = fakeDeps();
+  const original = await deps.ml.getItem();
+  original.variations[0].user_product_id = 'MLAU1';
+  original.variations[1].user_product_id = 'MLAU2';
+  deps.ml.getItem = async (_t, id) => (id.startsWith('MLNEW') ? { id, user_product_id: `MLAU-${id}` } : original);
+  const res = await runFullSetup(payloadOf(), { token: 't', done: new Set(), report: async () => {} }, deps);
+  assert.deepEqual(res, { ok: 5, total: 5 });
+  assert.deepEqual(calls.skus, [['MLA1', '10', '39000-FULL']]);
+});
+
 test('buildFullSetupPayload + runFullSetup: el precio Full va al final, por la Cola ML, solo para ítems que van a Full', async () => {
   const [group] = buildHubProducts(legacyCatalog());
   const plan = planFullSetup(group);
@@ -303,4 +333,118 @@ test('applyFullWrites: ML por la Cola (stock_ml_set con el SKU de cada publi), T
   assert.equal(JSON.parse(tasks[0].contextJson).fullReserve, true, 'la de la reserva va marcada');
   assert.equal(JSON.parse(tasks[1].contextJson).fullReserve, undefined);
   assert.deepEqual(tn.map((a) => a.slice(0, 3)), [[5, 50, 1]]);
+});
+
+// ─── Modelo "opción de venta" (fichas de User Products) ───────────────────────
+
+function optionPayload(units = 6, prices = []) {
+  const [group] = buildHubProducts({
+    mlRows: [
+      { itemId: 'MLA1', variationId: null, sku: 'AURA-BEIGE', stock: 10, title: 'Aura Beige', format: 'up', familyName: 'Agenda Aura', domainId: 'D', upId: 'U1' },
+    ],
+    tnRows: [{ productId: 5, variantId: 50, sku: 'AURA-BEIGE', stock: 10 }],
+  });
+  return buildFullSetupPayload(group, planFullSetup(group), {
+    publicationId: 'fam:Agenda Aura', variants: [{ itemId: 'MLA1', variationId: null, full: true, units }], prices,
+  });
+}
+
+function optionDeps(over = {}) {
+  const calls = { added: [], plans: [], tasks: [], desc: [], skus: [] };
+  const item = {
+    id: 'MLA1', user_product_id: 'U1', category_id: 'C', price: 100, currency_id: 'ARS', buying_mode: 'buy_it_now',
+    listing_type_id: 'gold_special', shipping: { mode: 'me2', free_shipping: true, logistic_type: 'xd_drop_off' },
+    sale_terms: [{ id: 'WARRANTY_TYPE', value_id: '2230280', value_name: 'Garantía del vendedor' }, { id: 'X' }],
+    attributes: [{ id: 'SELLER_SKU', value_name: 'AURA-BEIGE' }],
+  };
+  const deps = {
+    sellerId: 1,
+    ml: {
+      getItem: async (_t, id) => over.items?.[id] ?? item,
+      findItemIdsByUserProduct: async () => ['MLA1', ...(over.closed ? [over.closed] : []), ...(over.existing ? [over.existing] : [])],
+      addUserProductItem: async (_t, up, body) => { if (over.addFails) throw new Error('ML 400'); calls.added.push([up, body]); return { id: 'MLA9' }; },
+      getItemDescription: async () => 'Descripción',
+      setItemDescription: async (_t, id, text) => calls.desc.push([id, text]),
+      updateItemSku: async (_t, id, sku) => { calls.skus.push([id, sku]); return true; },
+      createItem: async () => { throw new Error('no tiene que copiar'); },
+    },
+    isUserProductSeller: async () => true,
+    setTnStockManual: async () => { throw new Error('no tiene que tocar TN'); },
+    enqueueMlTask: async (t) => { calls.tasks.push(t); return 1; },
+    upsertFullPlan: async (p) => { calls.plans.push(p); return { id: 1, ...p }; },
+    patchMlSku: async () => {},
+    refreshMlItem: async () => {},
+  };
+  return { deps, calls };
+}
+
+test('buildOptionBody: solo lo de cada opción (sin título, atributos, fotos ni stock)', () => {
+  const body = buildOptionBody({
+    id: 'MLA1', title: 'T', category_id: 'C', price: 100, currency_id: 'ARS', buying_mode: 'buy_it_now', listing_type_id: 'gold_special',
+    available_quantity: 5, attributes: [{ id: 'SELLER_SKU' }], pictures: [{ id: 'p' }], shipping: { mode: 'me2', free_shipping: true },
+    sale_terms: [{ id: 'WARRANTY_TYPE', value_id: '1', value_name: 'x' }, { id: 'WARRANTY_TIME', value_name: '30 días' }, { id: 'VACIO' }],
+  });
+  assert.deepEqual(Object.keys(body).sort(), ['buying_mode', 'category_id', 'currency_id', 'listing_type_id', 'price', 'sale_terms', 'shipping']);
+  assert.deepEqual(body.sale_terms, [{ id: 'WARRANTY_TYPE', value_id: '1' }, { id: 'WARRANTY_TIME', value_name: '30 días' }]);
+  assert.deepEqual(body.shipping, { mode: 'me2', free_shipping: true, local_pick_up: false });
+});
+
+test('runFullSetup (opción de venta): agrega la opción al mismo producto, anota las unidades y no renombra ni toca stock', async () => {
+  const { deps, calls } = optionDeps();
+  const reports = [];
+  const res = await runFullSetup(optionPayload(6, [{ itemId: 'MLA1', price: 120 }]), { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r.status]) }, deps);
+  assert.deepEqual(res, { ok: 3, total: 3 });
+  assert.equal(calls.added.length, 1);
+  assert.equal(calls.added[0][0], 'U1');
+  assert.deepEqual(calls.desc, [['MLA9', 'Descripción']]);
+  assert.deepEqual(calls.skus, [], 'no se renombra nada');
+  assert.equal(calls.plans.length, 1);
+  assert.deepEqual(
+    { sku: calls.plans[0].sku, upId: calls.plans[0].upId, full: calls.plans[0].fullItemId, normal: calls.plans[0].normalItemId, units: calls.plans[0].units },
+    { sku: 'AURA-BEIGE', upId: 'U1', full: 'MLA1', normal: 'MLA9', units: 6 }
+  );
+  assert.equal(calls.tasks.length, 1, 'solo el precio Full');
+  assert.equal(calls.tasks[0].kind, 'price_ml');
+  const ctx = JSON.parse(calls.tasks[0].contextJson);
+  assert.equal(ctx.sku, 'AURA-BEIGE-FULL', 'el historial del precio Full va a la pestaña Publi Full');
+  assert.equal(ctx.productDisplay, 'Precio Full (opción de venta)');
+});
+
+test('runFullSetup (opción de venta): reintentar no crea otra opción si ya existe en el producto', async () => {
+  const { deps, calls } = optionDeps({ existing: 'MLA9' });
+  const res = await runFullSetup(optionPayload(), { token: 't', done: new Set(), report: async () => {} }, deps);
+  assert.deepEqual(res, { ok: 2, total: 2 });
+  assert.equal(calls.added.length, 0);
+  assert.equal(calls.plans[0].normalItemId, 'MLA9');
+});
+
+test('runFullSetup (opción de venta): no adopta una copia cerrada ni la opción de Full; crea la nueva', async () => {
+  const { deps, calls } = optionDeps({
+    closed: 'MLA7',
+    existing: 'MLA8',
+    items: { MLA7: { id: 'MLA7', status: 'closed' }, MLA8: { id: 'MLA8', status: 'active', shipping: { logistic_type: 'fulfillment' } } },
+  });
+  const res = await runFullSetup(optionPayload(), { token: 't', done: new Set(), report: async () => {} }, deps);
+  assert.deepEqual(res, { ok: 2, total: 2 });
+  assert.equal(calls.added.length, 1, 'la copia cerrada (Aura) no cuenta como opción de venta');
+  assert.equal(calls.plans[0].normalItemId, 'MLA9');
+});
+
+test('runFullSetup (opción de venta): si ML no lista las opciones del producto, no crea una a ciegas', async () => {
+  const { deps, calls } = optionDeps();
+  deps.ml.findItemIdsByUserProduct = async () => null;
+  const reports = [];
+  const res = await runFullSetup(optionPayload(), { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r.status]) }, deps);
+  assert.equal(res.ok, 0);
+  assert.equal(calls.added.length, 0);
+  assert.deepEqual(reports, [['option:AURA-BEIGE', 'error']]);
+});
+
+test('runFullSetup (opción de venta): si ML rechaza la opción nueva no anota nada', async () => {
+  const { deps, calls } = optionDeps({ addFails: true });
+  const reports = [];
+  const res = await runFullSetup(optionPayload(), { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r.status]) }, deps);
+  assert.equal(res.ok, 0);
+  assert.deepEqual(reports, [['option:AURA-BEIGE', 'error']]);
+  assert.equal(calls.plans.length, 0);
 });

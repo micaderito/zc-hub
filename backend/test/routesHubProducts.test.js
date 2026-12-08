@@ -6,7 +6,7 @@ import { test, before, after, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 
-const state = { tasks: [], tnStock: [], quoted: [], jobs: [], edits: {}, catalog: null, refreshed: 0, persisted: [], persistResult: { ml: true, tn: true }, tnPatches: [] };
+const state = { plans: [], planUpdates: [], tasks: [], tnStock: [], quoted: [], jobs: [], edits: {}, catalog: null, refreshed: 0, persisted: [], persistResult: { ml: true, tn: true }, tnPatches: [] };
 
 let server, baseUrl;
 
@@ -20,6 +20,7 @@ before(async () => {
   });
   mock.module('../src/services/syncService.js', {
     exports: {
+      isFullOptionSale: async () => null,
       persistSkuToChannels: async (entry) => { state.persisted.push(entry); return state.persistResult; },
     },
   });
@@ -37,6 +38,14 @@ before(async () => {
       getRecentSalesBySku: async () => ({ ml: [], tn: new Map() }),
       createPublishJob: async (job) => { state.jobs.push(job); return job.id; },
       enqueueMlTask: async (t) => { state.tasks.push(t); return state.tasks.length; },
+      listFullPlans: async ({ skus = null } = {}) => state.plans.filter((p) => !skus || skus.includes(p.sku)),
+      updateFullPlan: async (id, fields, { onlyStatus = null } = {}) => {
+        const p = state.plans.find((x) => x.id === Number(id));
+        if (!p || (onlyStatus && !onlyStatus.includes(p.status))) return null;
+        state.planUpdates.push([Number(id), fields]);
+        Object.assign(p, fields);
+        return p;
+      },
     },
   });
   const { hubProductsRoutes } = await import('../src/routes/hubProducts.js');
@@ -71,6 +80,8 @@ beforeEach(() => {
   state.quoted = [];
   state.tasks = [];
   state.tnStock = [];
+  state.plans = [];
+  state.planUpdates = [];
 });
 
 const post = (path, body) => fetch(baseUrl + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -226,4 +237,43 @@ test('reservas Full: split deja cada lado en el número elegido y /full-reserves
 
   const bad = await post(`/${key}/full/split`, { variants: [{ sku: '39000', full: -2, shared: 1 }] });
   assert.equal(bad.status, 400);
+});
+
+test('envío a Full por opción de venta: el detalle trae el plan, la vista previa no escribe y confirmar resta en ML y TN', async () => {
+  state.catalog = {
+    mlConnected: true, tnConnected: true, at: 1,
+    mlRows: [
+      { itemId: 'MLA1', variationId: null, title: 'Aura Beige', sku: 'AURA-BEIGE', stock: 19, format: 'up', familyName: 'Aura', domainId: 'D', upId: 'U1' },
+      { itemId: 'MLA9', variationId: null, title: 'Aura Beige', sku: 'AURA-BEIGE', stock: 19, format: 'up', familyName: 'Aura', domainId: 'D', upId: 'U1' },
+    ],
+    tnRows: [{ productId: 7, variantId: 70, productName: 'Aura', sku: 'AURA-BEIGE', stock: 18 }],
+  };
+  state.plans = [{ id: 1, sku: 'AURA-BEIGE', upId: 'U1', fullItemId: 'MLA1', normalItemId: 'MLA9', units: 9, status: 'planned', needsConfirm: false }];
+  const key = encodeURIComponent('ml:MLA1');
+  const detail = await (await fetch(`${baseUrl}/${key}`)).json();
+  assert.equal(detail.status, 'desync', 'las dos opciones comparten SKU: no es SKU repetido (19 vs 18 sí es stock distinto)');
+  assert.equal(detail.fullPlans.length, 1);
+  assert.equal(detail.fullPlans[0].own, 19);
+  assert.equal(detail.fullPlans[0].tn, 18);
+
+  const prev = await post(`/${key}/full-plans/sent/preview`, { sent: [{ planId: 1, units: 9 }] });
+  assert.equal(prev.status, 200);
+  const { items } = await prev.json();
+  assert.deepEqual([items[0].ml.before, items[0].ml.after, items[0].tn.before, items[0].tn.after], [19, 10, 18, 10]);
+  assert.equal(state.tasks.length, 0, 'la vista previa no escribe');
+
+  const stale = await post(`/${key}/full-plans/sent`, { sent: [{ planId: 1, units: 9 }], expected: [{ planId: 1, mlBefore: 20 }] });
+  assert.equal(stale.status, 409, 'si el stock cambió desde la vista previa no escribe');
+  assert.equal(state.tasks.length, 0);
+
+  const ok = await post(`/${key}/full-plans/sent`, { sent: [{ planId: 1, units: 9 }], expected: [{ planId: 1, mlBefore: 19 }] });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(state.tasks.map((t) => [t.kind, t.itemId, t.targetQty]), [['stock_ml_set', 'MLA1', 10]]);
+  assert.deepEqual(state.tnStock.map((a) => [a[1], a[2]]), [[70, 10]]);
+  assert.equal(state.plans[0].status, 'sent');
+
+  const again = await post(`/${key}/full-plans/sent/preview`, { sent: [{ planId: 1 }] });
+  assert.equal(again.status, 400, 'no se registra dos veces');
+  const edit = await fetch(`${baseUrl}/${key}/full-plans/1`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ units: 3 }) });
+  assert.equal(edit.status, 409, 'enviado: las unidades ya no se cambian');
 });

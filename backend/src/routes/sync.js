@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { syncPricesForSku, approvePendingReturn, revertSyncAudit } from '../services/syncService.js';
+import { syncPricesForSku, approvePendingReturn, revertSyncAudit, isFullOptionSale } from '../services/syncService.js';
 import { getResolvedSkus, getSkuByMlItem, getMlToken, tokens, isFullMlItem } from '../store.js';
 import * as ml from '../lib/mercadolibre.js';
 import * as tn from '../lib/tiendanube.js';
@@ -318,7 +318,9 @@ export async function insertPendingReturnsForOrder(accessToken, order, opts = {}
 
     const sku = await resolveSkuForOrderItem(accessToken, itemId, variationId);
     // Una devolución de una publi Full vuelve al depósito de ML: no hay stock propio que restaurar.
-    if (isFullMlItem(itemId, variationId, sku)) {
+    // La opción de venta Full también vende con envío propio: decide el envío de la orden.
+    const optionFull = await isFullOptionSale(order, oi, { token: accessToken });
+    if (optionFull === true || (optionFull === null && isFullMlItem(itemId, variationId, sku))) {
       skipped++;
       continue;
     }

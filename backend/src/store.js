@@ -8,7 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import * as ml from './lib/mercadolibre.js';
 import { getOAuthTokens, setOAuthTokens, hasDatabase } from './db.js';
-import { isFullRow, isFullSku } from './lib/mlFull.js';
+import { isFullRow, isFullSku, isFullOptionRow } from './lib/mlFull.js';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const TOKENS_FILE = path.join(DATA_DIR, 'tokens.json');
@@ -206,6 +206,15 @@ const mlItemKeyToSku = new Map();
 const variantIdToSku = new Map();
 /** Claves `item` / `item:variación` de las publis Full (ver lib/mlFull.js). */
 const fullMlKeys = new Set();
+/**
+ * Claves de las opciones de venta Full de un User Product compartido (modelo "opción de venta",
+ * lib/mlFull.js). Subconjunto de `fullMlKeys`: comparten SKU con la opción normal y, mientras ML no
+ * recibe la mercadería, venden del mismo stock con envío propio. Por eso una venta suya se clasifica
+ * por la logística del ENVÍO, no por la publicación (ver syncService).
+ */
+const fullOptionKeys = new Set();
+/** User Products con una opción de venta Full (modelo "opción de venta", lib/mlFull.js). */
+const fullOptionUps = new Set();
 
 /**
  * Rellena la resolución desde las filas del análisis (mlRows y tnRows con SKU).
@@ -217,11 +226,17 @@ export function setResolutionFromAnalysis(mlRows, tnRows) {
   mlItemKeyToSku.clear();
   variantIdToSku.clear();
   fullMlKeys.clear();
+  fullOptionKeys.clear();
+  fullOptionUps.clear();
   for (const row of mlRows || []) {
     const key = row.variationId ? `${row.itemId}:${row.variationId}` : row.itemId;
     // Una publi Full nunca es el destino de una venta de TN (tiene su propio stock). Sigue en el
     // índice inverso para saber de qué SKU es una venta suya, y queda marcada en `fullMlKeys`.
     if (isFullRow(row)) fullMlKeys.add(key);
+    if (isFullOptionRow(row)) {
+      fullOptionKeys.add(key);
+      if (row.upId) fullOptionUps.add(row.upId);
+    }
     const sku = (row.sku || '').trim();
     if (!sku) continue;
     mlItemKeyToSku.set(key, sku);
@@ -264,6 +279,18 @@ export function isFullMlItem(itemId, variationId, sku = null) {
   if (itemId == null) return false;
   if (variationId && fullMlKeys.has(`${itemId}:${variationId}`)) return true;
   return fullMlKeys.has(String(itemId));
+}
+
+/** true si el User Product tiene una opción de venta Full (su stock propio va por `selling_address`). */
+export function upHasFullOption(upId) {
+  return !!upId && fullOptionUps.has(String(upId));
+}
+
+/** true si el ítem es la opción de venta Full de un User Product compartido (no una `-FULL`). */
+export function isFullOptionMlItem(itemId, variationId = null) {
+  if (itemId == null) return false;
+  if (variationId && fullOptionKeys.has(`${itemId}:${variationId}`)) return true;
+  return fullOptionKeys.has(String(itemId));
 }
 
 export function getMlItemBySku(sku) {

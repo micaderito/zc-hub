@@ -35,6 +35,9 @@ import { pairTitle, pairVariant } from '../pair-row/pair-row.component';
       @if (depositoStock() > 0) {
         <p class="ps-note"><i class="ti ti-building-warehouse" aria-hidden="true"></i> {{ depositoStock() }} u. en el depósito Marañón</p>
       }
+      @if (fullPlan(); as fp) {
+        <p class="ps-note"><i class="ti ti-truck" aria-hidden="true"></i> {{ fp.title }}</p>
+      }
       @if (fullStock() != null) {
         <p class="ps-note"><i class="ti ti-truck" aria-hidden="true"></i> Publi Full: {{ fullStock() }} u. propias (no sincroniza)</p>
       }
@@ -99,6 +102,8 @@ export class PairSheetComponent implements OnInit {
   readonly depositoStock = input(0);
   /** Stock propio de la publi Full del SKU (`null` = sin publi Full con reserva). */
   readonly fullStock = input<number | null>(null);
+  /** Envío a Full por opción de venta: texto corto y explicación. */
+  readonly fullPlan = input<{ label: string; title: string } | null>(null);
   readonly supplierLabel = input<string | null>(null);
   readonly hasAlert = input(false);
 

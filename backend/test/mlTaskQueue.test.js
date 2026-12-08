@@ -24,7 +24,7 @@ const dbState = { claimedTask: null, statusUpdates: [], auditLogs: [], priceAudi
 const patchState = { calls: [], mlSnapshotRow: null, mlSnapshotRows: [] };
 // stock_probe: relee el canal (refresh*) y atribuye el movimiento a la venta (attribute*).
 const probeState = { refreshMlOk: true, refreshTnOk: true, refreshCalls: [], attributions: [], attributionMatches: true };
-const storeState = { mlToken: 'ml-tok', tokens: { tiendanube: { access_token: 'tn-tok', store_id: '55' } } };
+const storeState = { fullUps: new Set(), resolved: ['X'], mlToken: 'ml-tok', tokens: { tiendanube: { access_token: 'tn-tok', store_id: '55' } } };
 const mlState = {
   item: { id: 'MLA1', available_quantity: 10, variations: [] },
   updateStockResult: true,
@@ -73,6 +73,8 @@ before(async () => {
     exports: {
       getMlToken: async () => storeState.mlToken,
       tokens: storeState.tokens,
+      upHasFullOption: (up) => storeState.fullUps.has(up),
+      getResolvedSkus: () => storeState.resolved,
     },
   });
   mock.module('../src/lib/mercadolibre.js', {
@@ -85,6 +87,13 @@ before(async () => {
         return mlState.updateStockResult;
       },
       updateVariationSku: async () => mlState.updateVariationSkuResult,
+      getUserProductStock: async () => mlState.upStock,
+      setUserProductSellingStock: async (_t, up, qty, version) => {
+        mlState.upWrites.push({ up, qty, version });
+        const r = mlState.upWriteResults.shift() ?? { ok: true };
+        if (r.throw) throw r.throw;
+        return r;
+      },
       updateItemSku: async () => mlState.updateItemSkuResult,
       updateItemOrVariationPrice: async () => {
         if (mlState.onUpdatePrice) mlState.onUpdatePrice();
@@ -125,6 +134,11 @@ beforeEach(() => {
   mlState.updateItemSkuResult = true;
   mlState.updatePriceError = null;
   mlState.onUpdateStock = null;
+  mlState.upStock = null;
+  mlState.upWrites = [];
+  mlState.upWriteResults = [];
+  storeState.fullUps = new Set();
+  storeState.resolved = ['X'];
   tnState.updateVariantSkuResult = true;
   stockEcho.__resetStockEchoesForTests();
 });
@@ -611,4 +625,79 @@ test('stock_probe sin contexto: falla explícito en vez de leer cualquier cosa',
   await mlTaskQueue.processTask({ id: 34, kind: 'stock_probe', itemId: 'MLA1', variationId: null, attempts: 0 });
   assert.equal(dbState.statusUpdates[0].status, 'failed');
   assert.match(dbState.statusUpdates[0].err, /sin contexto/);
+});
+
+// ─── Modelo "opción de venta" Full: stock propio del User Product (selling_address) ─────────
+
+test('stock_ml: ítem de un User Product con stock en Full → el delta va al stock propio', async () => {
+  storeState.fullUps = new Set(['MLAU1']);
+  mlState.item = { id: 'MLA1', available_quantity: 15, user_product_id: 'MLAU1', variations: [] };
+  mlState.upStock = { version: '7', locations: [{ type: 'meli_facility', quantity: 10 }, { type: 'selling_address', quantity: 5 }] };
+  mlState.onUpdateStock = () => { throw new Error('no tiene que usar PUT /items'); };
+  await mlTaskQueue.processTask({ id: 1, kind: 'stock_ml', itemId: 'MLA1', variationId: null, targetQty: -2, attempts: 0, contextJson: JSON.stringify({ audit: { sku: 'S' } }) });
+  assert.deepEqual(mlState.upWrites, [{ up: 'MLAU1', qty: 3, version: '7' }]);
+  assert.equal(dbState.statusUpdates[0].status, 'done');
+});
+
+test('stock_ml: con el índice vacío (backend recién reiniciado) igual le pregunta a ML y escribe el stock propio', async () => {
+  storeState.resolved = [];
+  mlState.item = { id: 'MLA1', available_quantity: 15, user_product_id: 'MLAU1', variations: [] };
+  mlState.upStock = { version: '7', locations: [{ type: 'meli_facility', quantity: 10 }, { type: 'selling_address', quantity: 5 }] };
+  mlState.onUpdateStock = () => { throw new Error('no tiene que usar PUT /items'); };
+  await mlTaskQueue.processTask({ id: 1, kind: 'stock_ml', itemId: 'MLA1', variationId: null, targetQty: -2, attempts: 0 });
+  assert.deepEqual(mlState.upWrites, [{ up: 'MLAU1', qty: 3, version: '7' }]);
+});
+
+test('stock_ml: User Product con opción Full pero sin stock en Full todavía → PUT /items de siempre', async () => {
+  storeState.fullUps = new Set(['MLAU1']);
+  mlState.item = { id: 'MLA1', available_quantity: 15, user_product_id: 'MLAU1', variations: [] };
+  mlState.upStock = { version: '7', locations: [{ type: 'selling_address', quantity: 15 }] };
+  await mlTaskQueue.processTask({ id: 1, kind: 'stock_ml', itemId: 'MLA1', variationId: null, targetQty: -2, attempts: 0 });
+  assert.deepEqual(mlState.upWrites, []);
+  assert.equal(dbState.statusUpdates[0].status, 'done');
+});
+
+test('stock_ml_set: con stock en Full fija el stock propio y reintenta una vez ante un 409', async () => {
+  storeState.fullUps = new Set(['MLAU1']);
+  patchState.mlSnapshotRow = { stock: 4, sku: 'S', upId: 'MLAU1' };
+  mlState.upStock = { version: '7', locations: [{ type: 'meli_facility', quantity: 10 }, { type: 'selling_address', quantity: 4 }] };
+  mlState.upWriteResults = [{ ok: false, conflict: true }, { ok: true }];
+  mlState.onUpdateStock = () => { throw new Error('no tiene que usar PUT /items'); };
+  await mlTaskQueue.processTask({ id: 1, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 8, attempts: 0 });
+  assert.equal(mlState.upWrites.length, 2);
+  assert.ok(mlState.upWrites.every((w) => w.qty === 8));
+  assert.equal(dbState.statusUpdates[0].status, 'done');
+});
+
+test('stock_ml_set: User Product sin opción Full → no consulta el stock del producto', async () => {
+  patchState.mlSnapshotRow = { stock: 4, sku: 'S', upId: 'MLAU9' };
+  mlState.upStock = { version: '7', locations: [{ type: 'meli_facility', quantity: 10 }] };
+  await mlTaskQueue.processTask({ id: 1, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 8, attempts: 0 });
+  assert.deepEqual(mlState.upWrites, []);
+  assert.equal(dbState.statusUpdates[0].status, 'done');
+});
+
+test('stock_ml_set: si ML rechaza el stock propio (400, p. ej. sin Flex) prueba el PUT /items de siempre', async () => {
+  storeState.fullUps = new Set(['MLAU1']);
+  patchState.mlSnapshotRow = { stock: 4, sku: 'S', upId: 'MLAU1' };
+  mlState.upStock = { version: '7', locations: [{ type: 'meli_facility', quantity: 10 }, { type: 'selling_address', quantity: 4 }] };
+  let puts = 0;
+  mlState.onUpdateStock = () => { puts++; };
+  const rejected = Object.assign(new Error('You cannot modify selling address stock'), { mlStatus: 400 });
+  mlState.upWriteResults = [{ throw: rejected }];
+  await mlTaskQueue.processTask({ id: 1, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 8, attempts: 0 });
+  assert.equal(puts, 1);
+  assert.equal(dbState.statusUpdates[0].status, 'done');
+});
+
+test('stock_ml: cuenta multi-origen (seller_warehouse) → falla con un mensaje claro, sin escribir', async () => {
+  storeState.fullUps = new Set(['MLAU1']);
+  mlState.item = { id: 'MLA1', available_quantity: 15, user_product_id: 'MLAU1', variations: [] };
+  mlState.upStock = { version: '7', locations: [{ type: 'meli_facility', quantity: 10 }, { type: 'seller_warehouse', quantity: 5 }] };
+  let puts = 0;
+  mlState.onUpdateStock = () => { puts++; };
+  await mlTaskQueue.processTask({ id: 1, kind: 'stock_ml', itemId: 'MLA1', variationId: null, targetQty: -1, attempts: 0 });
+  assert.equal(puts, 0);
+  assert.equal(dbState.statusUpdates[0].status, 'failed');
+  assert.match(dbState.statusUpdates[0].err, /multi-origen/);
 });

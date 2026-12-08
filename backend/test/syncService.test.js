@@ -112,6 +112,8 @@ before(async () => {
       getItem: async (_token, itemId) => mlState.items[itemId] ?? null,
       extractSkuFromItem: (item) => item?.seller_sku ?? null,
       findItemIdsBySellerSku: async (_token, _seller, sku) => { mlState.skuSearches.push(sku); return mlState.bySku[sku] ?? []; },
+      getShipment: async (_t, id) => mlState.shipments?.[id] ?? null,
+      getUserProductStock: async (_t, up) => mlState.upStock?.[up] ?? null,
     },
   });
   mock.module('node-fetch', { exports: { default: (url, opts) => Promise.resolve(tnFetchState.responder(url, opts)) } });
@@ -743,4 +745,63 @@ test('espejo: cancelación de una publi que ML marca Full con el SKU de siempre 
 
   const plan = await syncService.planMlCancellationMirror(cancelledItems, 'ml-tok');
   assert.deepEqual(plan.items.map(i => i.sku), ['LLUVIA']);
+});
+
+// ─── Opción de venta Full (mismo User Product, dos opciones con el mismo SKU) ─────────────
+
+const optionRows = () => [
+  { sku: 'AURA', itemId: 'MLA1', variationId: null, upId: 'U1', fullOption: true },
+  { sku: 'AURA', itemId: 'MLA9', variationId: null, upId: 'U1' },
+];
+
+test('opción Full: una venta que salió por Full no toca TN', async () => {
+  setResolutionFromAnalysis(optionRows(), [{ sku: 'AURA', productId: 1, variantId: 11 }]);
+  Object.assign(tokens.tiendanube, { access_token: 'tn-token', store_id: '777' });
+  const puts = [];
+  tnFetchState.responder = tnResponder(5, puts);
+  const results = await syncService.onMercadoLibreOrderPaid(
+    [{ item: { id: 'MLA1', title: 'Aura', seller_sku: 'AURA' }, quantity: 1 }],
+    '950',
+    { id: '950', shipping: { id: 1, logistic_type: 'fulfillment' } }
+  );
+  assert.equal(results[0].full, true);
+  assert.deepEqual(puts, []);
+});
+
+test('opción Full: una venta con envío propio (mercadería todavía sin mandar) descuenta TN', async () => {
+  setResolutionFromAnalysis(optionRows(), [{ sku: 'AURA', productId: 1, variantId: 11 }]);
+  Object.assign(tokens.tiendanube, { access_token: 'tn-token', store_id: '777' });
+  const puts = [];
+  tnFetchState.responder = tnResponder(5, puts);
+  const results = await syncService.onMercadoLibreOrderPaid(
+    [{ item: { id: 'MLA1', title: 'Aura', seller_sku: 'AURA' }, quantity: 2 }],
+    '951',
+    { id: '951', shipping: { id: 2, logistic_type: 'xd_drop_off' } }
+  );
+  assert.equal(results[0].full, undefined);
+  assert.deepEqual(puts, [{ stock: 3 }]);
+});
+
+test('orderShipmentLogistic: usa la de la orden; si no, el envío (con memo); sin datos null', async () => {
+  let calls = 0;
+  const getShipment = async () => { calls++; return { logistic: { type: 'FULFILLMENT' } }; };
+  assert.equal(await syncService.orderShipmentLogistic({ shipping: { logistic_type: 'drop_off' } }, { token: 't', getShipment }), 'drop_off');
+  assert.equal(await syncService.orderShipmentLogistic({ shipping: { id: 777 } }, { token: 't', getShipment }), 'fulfillment');
+  assert.equal(await syncService.orderShipmentLogistic({ shipping: { id: 777 } }, { token: 't', getShipment }), 'fulfillment');
+  assert.equal(calls, 1, 'el envío se pide una vez');
+  assert.equal(await syncService.orderShipmentLogistic({}, { token: 't', getShipment }), null);
+});
+
+test('espejo: con stock en Full, el stock de ML que se espeja es el propio (selling_address)', async () => {
+  setResolutionFromAnalysis(optionRows(), [{ sku: 'AURA', productId: 1, variantId: 11 }]);
+  Object.assign(tokens.tiendanube, { access_token: 'tn-token', store_id: '777' });
+  mlState.items = { MLA9: { id: 'MLA9', available_quantity: 14, seller_sku: 'AURA', user_product_id: 'U1' } };
+  mlState.upStock = { U1: { locations: [{ type: 'meli_facility', quantity: 10 }, { type: 'selling_address', quantity: 4 }] } };
+  tnFetchState.responder = tnResponder(3, []);
+  const plan = await syncService.planMlCancellationMirror(
+    [{ item: { id: 'MLA9', title: 'Aura' }, quantity: 1 }], 'ml-tok', { id: '952', shipping: { logistic_type: 'xd_drop_off' } }
+  );
+  assert.equal(plan.ok, true);
+  assert.equal(plan.items[0].mlStock, 4);
+  mlState.upStock = null;
 });
