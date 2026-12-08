@@ -81,3 +81,6 @@ li.bad .fr-effect { color: var(--err); }
 // Envío a Full por opción de venta (zc-full-plans, comparte estos estilos)
 .fr-row-actions { grid-column: 1 / -1; justify-content: flex-end; &:empty { display: none; } }
 .fr-num.fr-units { align-items: flex-end; }
+
+// Dentro de la hoja de Productos: sin tarjeta ni título (los pone la hoja).
+.fr.fr-embedded { padding: 0; .fr-head { justify-content: flex-end; } .fr-head:empty { display: none; } }

@@ -196,6 +196,7 @@
                   [fullStock]="getPairFull(pair)?.full?.stock ?? null"
                   [fullPlan]="getPairFullPlan(pair)"
                   (editFull)="openFullSplit(pair)"
+                  (editFullPlan)="openFullPlan(pair)"
                   [hasAlert]="pairHasAlert(pair)"
                   [supplierLabel]="pairSupplierLabel(pair)"
                   [selectable]="!session.isReadOnly() && !!pairSku(pair)"
@@ -282,12 +283,23 @@
       (showHistory)="phoneOpenId.set(null); openHistory(pair)"
       (editSupplier)="phoneOpenId.set(null); openSupplier(pair)"
       (editFull)="phoneOpenId.set(null); openFullSplit(pair)"
+      (editFullPlan)="phoneOpenId.set(null); openFullPlan(pair)"
     />
   }
 
   @if (fullSplit(); as fs) {
     <zc-full-split-dialog [productKey]="fs.key" [productName]="fs.productName" [reserves]="[fs]"
                           (applied)="onFullSplitApplied($event)" (done)="onFullSplitDone($event)" (closed)="fullSplit.set(null)" />
+  }
+
+  @if (fullPlanOpen(); as fo) {
+    <zc-bottom-sheet title="Envío a Full" [subtitle]="fo.productName" [dialog]="true" (closed)="fullPlanOpen.set(null)">
+      @if (fullPlanOpenPlans().length) {
+        <zc-full-plans [productKey]="fo.key" [plans]="fullPlanOpenPlans()" [embedded]="true" (changed)="onFullPlanChanged($event)" />
+      } @else {
+        <p class="muted">Este envío ya no está abierto.</p>
+      }
+    </zc-bottom-sheet>
   }
 
   <!-- Historial del producto (ML y TN juntos, por SKU) -->
