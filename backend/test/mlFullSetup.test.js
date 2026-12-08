@@ -448,3 +448,17 @@ test('runFullSetup (opción de venta): si ML rechaza la opción nueva no anota n
   assert.deepEqual(reports, [['option:AURA-BEIGE', 'error']]);
   assert.equal(calls.plans.length, 0);
 });
+
+test('planFullSetup: un User Product que ya tiene su opción de venta sale una vez y bloqueado', () => {
+  const [group] = buildHubProducts({
+    mlRows: [
+      { itemId: 'MLA1', variationId: null, sku: 'RAYADA', stock: 50, title: 'Repuesto', format: 'up', upId: 'U1' },
+      { itemId: 'MLA9', variationId: null, sku: 'RAYADA', stock: 50, title: 'Repuesto', format: 'up', upId: 'U1' },
+    ],
+    tnRows: [],
+  });
+  const plan = planFullSetup(group);
+  assert.equal(plan.publications.length, 1, 'la opción no queda como publicación aparte');
+  assert.equal(plan.publications[0].variants.length, 1);
+  assert.match(plan.publications[0].variants[0].blocked, /opción de venta/);
+});
