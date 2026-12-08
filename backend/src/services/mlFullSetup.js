@@ -206,6 +206,16 @@ export function salesShare(sales, sku, itemId, variationId) {
 export function planFullSetup(group, sales = null) {
   const tnBySku = new Map();
   for (const r of group.rows || []) if (r.sku && r.tn) tnBySku.set(r.sku, r.tn);
+  // User Products que ya tienen más de una opción de venta: el asistente ya corrió (o se armó a mano
+  // en ML). Se muestran una sola vez y bloqueados: volver a correrlo no tiene nada que hacer.
+  const itemsByUp = new Map();
+  for (const r of group.rows || []) {
+    if (!r.ml?.upId) continue;
+    if (!itemsByUp.has(r.ml.upId)) itemsByUp.set(r.ml.upId, new Set());
+    itemsByUp.get(r.ml.upId).add(r.ml.itemId);
+  }
+  const optionUps = new Set([...itemsByUp].filter(([, ids]) => ids.size > 1).map(([up]) => up));
+  const seenUp = new Set();
   const byId = new Map();
   for (const pub of group.ml || []) {
     if (pub.full) continue;
@@ -219,6 +229,11 @@ export function planFullSetup(group, sales = null) {
     const rows = (group.rows || []).filter((r) => r.ml && r.ml.itemId === pub.itemId && !isFullRow(r.ml));
     for (const r of rows) {
       const ml = r.ml;
+      const hasOption = !!ml.upId && optionUps.has(ml.upId);
+      if (hasOption) {
+        if (seenUp.has(ml.upId)) continue;
+        seenUp.add(ml.upId);
+      }
       const sku = ml.sku || null;
       const share = sku ? salesShare(sales, sku, ml.itemId, ml.variationId) : null;
       const stock = Number(ml.stock) || 0;
@@ -237,11 +252,12 @@ export function planFullSetup(group, sales = null) {
           ? 'Sin ventas en los últimos 30 días: la mitad.'
           : `El ${pct(share)}% de las ventas de este SKU (30 días) fueron por esta publicación.`,
         // Sin SKU no hay cómo renombrarla ni sincronizar la copia.
-        blocked: !sku ? 'Sin SKU' : null,
+        blocked: !sku ? 'Sin SKU' : hasOption ? 'Ya tiene su opción de venta para Full' : null,
       });
     }
   }
-  const publications = [...byId.values()];
+  // Una opción de venta suelta (su producto ya se mostró con la otra) no deja una publicación vacía.
+  const publications = [...byId.values()].filter((p) => p.variants.length);
   const defaultId = [...publications].sort((a, b) => (b.soldQuantity || 0) - (a.soldQuantity || 0))[0]?.id ?? null;
   return { publications, defaultId, hasFull: (group.ml || []).some((p) => p.full) };
 }
