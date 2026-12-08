@@ -345,8 +345,10 @@ export function fullSetupUnits(payload) {
   if (payload.mode === 'option') {
     return [
       ...payload.variants.map((v) => `option:${v.sku}`),
+      // El precio Full NO se aplica acá: se guarda en el plan y se pone cuando ML recibe la mercadería
+      // (checkFullActivations). Antes de eso la original vende con envío propio, y con el precio Full
+      // le cobraba de más al comprador (Agenda Aura, 2026-12-08).
       ...payload.variants.map((v) => `plan:${v.sku}`),
-      ...(payload.prices || []).map((p) => `price:${p.itemId}`),
     ];
   }
   return [
@@ -573,8 +575,10 @@ export async function runFullSetup(payload, ctx, deps) {
         await deps.upsertFullPlan({
           groupKey: payload.groupKey, sku, upId: ids.upId, fullItemId: v.itemId, normalItemId: ids.normalItemId,
           units: v.units, actor: ctx.actor ?? null,
+          fullPrice: (payload.prices || []).find((p) => p.itemId === v.itemId)?.price ?? null,
         });
-        await ctx.report(key, { status: 'ok', externalId: v.itemId, detail: `A mandar a Full: ${v.units} u. El stock queda entero hasta que confirmes el envío.` });
+        const fp = (payload.prices || []).find((p) => p.itemId === v.itemId)?.price;
+        await ctx.report(key, { status: 'ok', externalId: v.itemId, detail: `A mandar a Full: ${v.units} u. El stock queda entero hasta que confirmes el envío.${fp ? ` Precio Full $${fp.toLocaleString('es-AR')}: se aplica cuando Mercado Libre reciba la mercadería.` : ''}` });
       } else if (step === 'copy') {
         // Idempotencia: la copia es la publicación con este SKU que NO es una de las originales.
         const found = (await deps.ml.findItemIdsBySellerSku(token, deps.sellerId, sku).catch(() => [])) || [];

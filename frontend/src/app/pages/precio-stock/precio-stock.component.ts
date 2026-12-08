@@ -29,7 +29,7 @@ import { ProductHistoryDialogComponent } from './components/product-history-dial
 import { PacksTabComponent } from './components/packs-tab/packs-tab.component';
 import { PacksService } from '../../core/services/packs.service';
 import { DepositoService } from '../../core/services/deposito.service';
-import { HubFullReserve, HubProductsService } from '../../core/services/hub-products.service';
+import { FullPlanInfo, HubFullReserve, HubProductsService } from '../../core/services/hub-products.service';
 import { FullSplitDialogComponent } from '../../shared/components/full-split-dialog/full-split-dialog.component';
 import { AlertsService, ALERTS_RULES_QUERY_KEY } from '../../core/services/alerts.service';
 import { PRODUCT_SUPPLIERS_QUERY_KEY, PricingService, SkuSupplierInfo } from '../../core/services/pricing.service';
@@ -307,21 +307,43 @@ export class PrecioStockComponent {
 
   /** Envíos a Full por opción de venta (mismo SKU en ML), por SKU. */
   private readonly fullPlanBySku = computed(() => {
-    const idx = new Map<string, { label: string; title: string }>();
+    const idx = new Map<string, FullPlanInfo>();
+    const money = (n: number | null | undefined) => (n != null && n > 0 ? `$${Math.round(n).toLocaleString('es-AR')}` : null);
     for (const p of this.fullReservesQuery.data()?.plans ?? []) {
+      let label: string;
+      let title: string;
       if (p.status === 'planned') {
-        idx.set(p.sku, { label: `Full · a mandar ${p.units}`, title: `Envío a Full: ${p.units} u. a mandar. El stock queda entero hasta que confirmes "Mandé unidades a Full" en Publicaciones.` });
+        label = `Full · a mandar ${p.units}`;
+        title = `Envío a Full: ${p.units} u. a mandar. El stock queda entero hasta que confirmes "Mandé unidades a Full" en Publicaciones.`;
       } else if (p.status === 'sent') {
-        idx.set(p.sku, { label: `Full · mandaste ${p.sentUnits ?? p.units}`, title: `Mandaste ${p.sentUnits ?? p.units} u. a Full: esperando que Mercado Libre las reciba.` });
+        label = `Full · mandaste ${p.sentUnits ?? p.units}`;
+        title = `Mandaste ${p.sentUnits ?? p.units} u. a Full: esperando que Mercado Libre las reciba.`;
       } else if (p.status === 'active') {
         const n = p.fullStock != null ? ` ${p.fullStock}` : '';
-        idx.set(p.sku, { label: `Full${n}`, title: `Full activo${n ? `: ${p.fullStock} u. en el depósito de ML` : ''}. Su stock no se sincroniza con TN; lo tuyo sí.` });
+        label = `Full${n}`;
+        title = `Full activo${n ? `: ${p.fullStock} u. en el depósito de ML` : ''}. Su stock no se sincroniza con TN; lo tuyo sí.`;
+      } else {
+        continue;
       }
+      const active = p.status === 'active';
+      const full: string[] = [];
+      const fullNow = money(p.fullItemPrice);
+      const fullLater = money(p.fullPrice);
+      if (fullNow) full.push(fullNow);
+      if (fullLater && !p.priceAppliedAt && p.fullPrice !== p.fullItemPrice) full.push(`precio Full ${fullLater} al activarse`);
+      full.push(active ? (p.fullStock != null ? `${p.fullStock} u. en el depósito de ML` : 'stock en el depósito de ML') : 'vende con tu stock hasta que ML reciba la mercadería');
+      const normal: string[] = [];
+      const normalNow = money(p.normalPrice);
+      if (normalNow) normal.push(normalNow);
+      if (p.own != null) normal.push(`${p.own} u. ${active ? 'propias' : 'compartidas'}, sincroniza con TN`);
+      const lines = [`Venta Full: ${full.join(' · ')}`];
+      if (normal.length) lines.push(`Venta normal: ${normal.join(' · ')}`);
+      idx.set(p.sku, { label, title: `${title}\n${lines.join('\n')}`, lines });
     }
     return idx;
   });
 
-  getPairFullPlan(pair: { ml: MlRow; tn: TnRow; sku?: string }): { label: string; title: string } | null {
+  getPairFullPlan(pair: { ml: MlRow; tn: TnRow; sku?: string }): FullPlanInfo | null {
     const sku = pair.sku || pair.ml.sku || pair.tn.sku;
     return sku ? (this.fullPlanBySku().get(sku) ?? null) : null;
   }

@@ -52,6 +52,27 @@ test('checkFullActivations: con stock en Full, enviado → activo con aviso; pla
   assert.deepEqual(stockCalls, ['U1', 'U2', 'U3']);
 });
 
+test('checkFullActivations: el precio Full del plan se encola al activarse Full, una sola vez', async () => {
+  const plans = [
+    plan({ id: 1, status: 'sent', fullItemId: 'MLA1', fullPrice: 54100 }),
+    plan({ id: 2, sku: 'B', status: 'sent', fullItemId: 'MLA2', fullPrice: 54100, priceAppliedAt: '2026-12-08T00:00:00Z' }),
+    plan({ id: 3, sku: 'C', status: 'sent', fullItemId: 'MLA3', fullPrice: null }),
+  ];
+  const tasks = [];
+  const updates = [];
+  await checkFullActivations({
+    token: 't',
+    listFullPlans: async () => plans,
+    updateFullPlan: async (id, fields) => updates.push([id, fields]),
+    getUserProductStock: async () => ({ locations: [{ type: 'meli_facility', quantity: 4 }] }),
+    enqueueMlTask: async (t) => tasks.push(t),
+  });
+  assert.equal(tasks.length, 1, 'ni el ya aplicado ni el que no tiene precio');
+  assert.deepEqual([tasks[0].kind, tasks[0].itemId, tasks[0].targetPrice], ['price_ml', 'MLA1', 54100]);
+  assert.equal(JSON.parse(tasks[0].contextJson).sku, 'A-FULL');
+  assert.ok(updates.some(([id, f]) => id === 1 && f.priceAppliedAt));
+});
+
 test('previewFullSent: un plan en 0 no se registra (sigue pendiente); todos en 0 → 400', () => {
   const plans = [plan(), plan({ id: 2, sku: 'A', units: 3 })];
   const { items } = previewFullSent(group, plans, [{ planId: 1, units: 4 }, { planId: 2, units: 0 }]);

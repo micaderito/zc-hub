@@ -1684,12 +1684,19 @@ adapta en vez de pelearlo:
 - **Asistente** (`isOptionMode`, `format === 'up'`): pasos `option:<sku>` (`POST
   /user-products/{id}/items` con `buildOptionBody`: precio, categoría, moneda, modo de compra, tipo de
   publicación, envío y garantía; el resto lo hereda y ML rechaza que se mande; idempotente con
-  `findItemIdsByUserProduct`) → `plan:<sku>` (guarda en `ml_full_plans` cuántas unidades se mandan) →
-  `price:<itemId>` (precio Full en la original). No se renombra ni se toca stock: la usuaria carga TODO su
-  stock en la publicación y la original es la que manda a Full desde ML. Una clásica o un ítem simple sigue
+  `findItemIdsByUserProduct`) → `plan:<sku>` (guarda en `ml_full_plans` cuántas unidades se mandan y el
+  precio Full, `full_price`). No se renombra ni se toca stock: la usuaria carga TODO su stock en la
+  publicación y la original es la que manda a Full desde ML.
+  **El precio Full se pone recién cuando ML recibe la mercadería** (2026-12-08): ponerlo al crear la opción
+  dejaba a la original vendiendo con envío propio al precio de Full (Aura a $54.100 mientras tanto).
+  `checkFullActivations` lo encola por la Cola ML (`applyPlanFullPrice`, una vez, `price_applied_at`) al
+  detectar `meli_facility`. Una clásica o un ítem simple sigue
   con copia + `-FULL` (con la guarda `sharedUserProduct`).
 - **Cuál es la Full** (`markFullOptions`, en cada `storeSnapshot`): en un User Product con 2+ ítems, el de
-  logística `fulfillment` (o el único con la marca de ML) queda `fullOption: true`. `isFullRow` lo cuenta
+  logística `fulfillment`, si no el `full_item_id` de su plan de Full (`fullPlanItemIds`), y si no el único
+  con la marca de ML queda `fullOption: true`. La marca de ML (`inventory_id`) es del User Product: apenas se
+  arma el envío la tienen TODAS las opciones (Aura 2026-12-08: Productos las escondía como repetidas), por eso
+  manda el plan. `isFullRow` lo cuenta
   como Full (fuera de `skuToMlItem`, así una venta de TN escribe la opción normal) y `upHasFullOption`
   marca el User Product. Las dos opciones con el mismo `upId` no son "SKU repetido" (`countMlBySku`); la
   segunda que ML todavía no marcó va como `sameUpOption`, sin pedir vínculo.
@@ -1706,6 +1713,10 @@ adapta en vez de pelearlo:
 - **Reintentar el asistente** adopta una opción de venta ya creada solo si sigue viva (no `closed`) y no es
   de Full: las copias de Aura cerradas siguen en el mismo User Product. Si ML no lista las opciones, el paso
   falla en vez de crear otra a ciegas. El precio Full se registra con `<SKU>-FULL` (pestaña Publi Full).
+- **En Productos** el par muestra el chip del envío (a mandar / mandaste / Full N) y debajo el detalle de
+  cada opción: "Venta Full" (precio de hoy, el precio Full pendiente, stock) y "Venta normal" (precio, stock
+  compartido o propio). Sale de `plans` de `GET /api/hub-products/full-reserves` (`plansForGroup` suma
+  `fullItemPrice`/`normalPrice`).
 - **Envío** (`services/mlFullPlans.js`, tarjeta `zc-full-plans` en Publicaciones): "Mandé unidades a Full"
   es en dos pasos, vista previa (`/full-plans/sent/preview`: ML y TN antes → después) y confirmación (409 si
   el stock de ML cambió entre medio). Nunca se descuenta solo. Un plan en 0 no se registra (sigue

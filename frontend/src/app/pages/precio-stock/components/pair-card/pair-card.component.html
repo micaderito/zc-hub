@@ -61,6 +61,12 @@
     </div>
   </div>
 
+  @if (!isCollapsed() && fullPlan(); as fp) {
+    <!-- Opciones de venta del mismo producto en ML: la de Full y la normal. -->
+    <ul class="full-options">
+      @for (line of fp.lines; track line) { <li><i class="ti ti-truck" aria-hidden="true"></i>{{ line }}</li> }
+    </ul>
+  }
   @if (!isCollapsed()) {
     <!-- Canales -->
     <div class="channels">
