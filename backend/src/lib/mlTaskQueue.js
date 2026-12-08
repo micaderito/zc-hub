@@ -22,14 +22,71 @@ import { claimNextMlTask, updateMlTaskStatus, hasDatabase, touchMlTaskLock, MLTA
 import { insertAuditLog, insertPriceAudit, attributeStockChangeToSale } from '../db.js';
 import { patchMlPrice, patchMlStock, patchMlSku, patchTnSku, refreshMlItemInSnapshot, refreshTnProductInSnapshot, readMlSnapshotRow, readMlSnapshotRows } from '../services/conflictsService.js';
 import { rememberStockWrite, forgetStockWrite, mlStockEchoKey, rememberPriceWrite, forgetPriceWrite, mlPriceEchoKey } from './stockEcho.js';
-import { getMlToken, tokens } from '../store.js';
+import { getMlToken, tokens, upHasFullOption, getResolvedSkus } from '../store.js';
 import * as ml from './mercadolibre.js';
 import * as tn from './tiendanube.js';
-import { mlItemIsInFull, isFullRow } from './mlFull.js';
+import { mlItemIsInFull, isFullRow, hasFullStockLocation, locationQty } from './mlFull.js';
 
 import { startQueuePolling, stopQueuePolling, QUEUE_POLL_MS, QUEUE_IDLE_MAX_MS } from './queuePolling.js';
 
 let workerTimer = null;
+
+/**
+ * true si el User Product puede tener una opción Full. El índice (`upHasFullOption`) se arma con el
+ * análisis: recién reiniciado el backend está vacío y sin esto una escritura iría por `PUT /items`
+ * sobre el stock que suma Full + lo propio. Con el índice vacío se le pregunta a ML (`readOwnUpStock`
+ * devuelve null si no hay stock en Full).
+ */
+function mayHaveFullOption(upId) {
+  return upHasFullOption(upId) || getResolvedSkus().length === 0;
+}
+
+/**
+ * Stock propio (`selling_address`) de un User Product que ya tiene stock en Full, o null si no
+ * aplica. Modelo "opción de venta" (lib/mlFull.js): con mercadería en el depósito de ML el stock del
+ * ítem suma las dos ubicaciones y el `PUT /items` no sirve; lo propio se escribe aparte.
+ * Solo se consulta para User Products con una opción Full (`upHasFullOption`): el recurso de stock
+ * tiene un tope de 100 RPM.
+ */
+export async function readOwnUpStock(accessToken, upId) {
+  if (!upId || !mayHaveFullOption(upId)) return null;
+  const stock = await ml.getUserProductStock(accessToken, upId);
+  if (!stock) throw new Error(`No se pudo leer el stock del producto ${upId} en ML`);
+  if (!hasFullStockLocation(stock.locations)) return null;
+  const own = locationQty(stock.locations, 'selling_address');
+  if (own == null && (stock.locations || []).some((l) => l?.type === 'seller_warehouse')) {
+    // Cuenta con depósitos multi-origen: el stock propio es `seller_warehouse`, que el hub no maneja.
+    throw new Error(`El producto ${upId} usa depósitos multi-origen en Mercado Libre: el stock propio se cambia desde el panel de ML.`);
+  }
+  return { qty: own ?? 0, version: stock.version };
+}
+
+/**
+ * true si ML rechazó escribir `selling_address` por la configuración de la cuenta o del ítem (400):
+ * la doc de "Convivencia Full/Flex" lo condiciona a tener Flex prendido, la de "Stock distribuido" dice
+ * que cubre xd_drop_off. Sin confirmar contra la cuenta: ante ese rechazo se prueba el PUT /items de
+ * siempre sobre la opción normal (ver stock_ml / stock_ml_set).
+ */
+function sellingAddressRejected(e) {
+  return Number(e?.mlStatus) === 400;
+}
+
+/**
+ * Escribe el stock propio de un User Product con stock en Full. `nextQty(actual)` da el valor a
+ * escribir; ante un 409 (otra escritura cambió la versión) se relee y se reintenta una vez.
+ * Devuelve { before, after }.
+ */
+export async function writeOwnUpStock(accessToken, upId, nextQty, firstRead = null) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    // La primera vuelta reusa la lectura que ya hizo quien llama (el recurso tiene tope de 100 RPM).
+    const own = attempt === 0 && firstRead ? firstRead : await readOwnUpStock(accessToken, upId);
+    if (!own) throw new Error(`El producto ${upId} ya no tiene stock en Full`);
+    const after = Math.max(0, Math.floor(Number(nextQty(own.qty)) || 0));
+    const res = await ml.setUserProductSellingStock(accessToken, upId, after, own.version);
+    if (res?.ok) return { before: own.qty, after };
+  }
+  throw new Error(`Mercado Libre rechazó el cambio de stock del producto ${upId} por versión (409) dos veces`);
+}
 
 export async function processTask(task) {
   const { id, kind, itemId, variationId, targetQty, targetSku, targetPrice, attempts } = task;
@@ -59,6 +116,29 @@ export async function processTask(task) {
         : null;
       if (mlItemIsInFull(item, variation)) {
         throw new Error('La publicación está en Full: su stock lo maneja Mercado Libre');
+      }
+      // Opción de venta con stock en Full en el mismo User Product: el delta va al stock propio.
+      const upId = !variation ? item.user_product_id : null;
+      let ownWrite = null;
+      const ownNow = upId ? await readOwnUpStock(accessToken, upId) : null;
+      if (ownNow) {
+        try {
+          ownWrite = await writeOwnUpStock(accessToken, upId, (q) => q + targetQty, ownNow);
+        } catch (e) {
+          if (!sellingAddressRejected(e)) throw e;
+          console.warn(`[MLQueue] Tarea ${id} stock_ml: ML rechazó el stock propio de ${upId} (${e.message}); pruebo PUT /items.`);
+        }
+      }
+      if (ownWrite) {
+        const { before: ownBefore, after: ownAfter } = ownWrite;
+        await updateMlTaskStatus(id, 'done');
+        await patchMlStock(itemId, null, ownAfter).catch(e => console.error('[MLQueue] patchMlStock:', e.message));
+        console.log(`[MLQueue] Tarea ${id} stock_ml: ${itemId} (stock propio de ${upId}) ${ownBefore} → ${ownAfter}`);
+        if (ctx?.audit) {
+          await insertAuditLog({ ...ctx.audit, stockBefore: ownBefore, stockAfter: ownAfter })
+            .catch(e => console.error('[MLQueue] insertAuditLog:', e.message));
+        }
+        return;
       }
       if (vid && item.variations?.length) {
         stockBefore = variation?.available_quantity ?? 0;
@@ -117,7 +197,19 @@ export async function processTask(task) {
       rememberStockWrite(echoKey, qty);
       let ok;
       try {
-        ok = await ml.updateItemOrVariationStock(accessToken, itemId, vid, qty);
+        // Opción de venta con stock en Full en el mismo User Product: se fija el stock propio.
+        const own = !vid && before?.upId ? await readOwnUpStock(accessToken, before.upId) : null;
+        ok = false;
+        if (own) {
+          try {
+            await writeOwnUpStock(accessToken, before.upId, () => qty, own);
+            ok = true;
+          } catch (e) {
+            if (!sellingAddressRejected(e)) throw e;
+            console.warn(`[MLQueue] Tarea ${id} stock_ml_set: ML rechazó el stock propio de ${before.upId} (${e.message}); pruebo PUT /items.`);
+          }
+        }
+        if (!ok) ok = await ml.updateItemOrVariationStock(accessToken, itemId, vid, qty);
       } catch (e) {
         forgetStockWrite(echoKey);
         throw e;
@@ -129,9 +221,11 @@ export async function processTask(task) {
           : 'updateItemOrVariationStock devolvió false');
       }
 
-      await updateMlTaskStatus(id, 'done');
-      // La foto ya se movió (por el webhook o por lo que sigue): la dejamos consistente igual,
-      // aunque el historial ya no dependa de lo que devuelva este parche.
+      // La foto se parchea y el historial se escribe ANTES de marcar la tarea como hecha: el front
+      // relee el catálogo (y el historial) apenas la tarea sale de la cola, y si la marca llegaba
+      // primero leía el stock viejo y no volvía a mirar (Repartir stock con Full dejaba el chip Full
+      // y el historial con el valor anterior hasta un F5). Es un valor absoluto: si el proceso muere
+      // antes de marcarla, reintentarla deja lo mismo.
       await patchMlStock(itemId, vid ?? null, qty).catch(e => console.error('[MLQueue] patchMlStock:', e.message));
       console.log(`[MLQueue] Tarea ${id} stock_ml_set: ${itemId}${vid ? '/' + vid : ''} → ${qty}`);
 
@@ -152,6 +246,7 @@ export async function processTask(task) {
       } else {
         console.log(`[MLQueue] Tarea ${id} stock_ml_set: ${itemId}${vid ? '/' + vid : ''} ya estaba en ${qty}, no se registra (no es un cambio).`);
       }
+      await updateMlTaskStatus(id, 'done');
 
     } else if (kind === 'sku_ml') {
       const accessToken = await getMlToken();

@@ -180,15 +180,16 @@ async function processEditJob(job, payload) {
 }
 
 /**
- * Job "Pasar a Full" (services/mlFullSetup.js): copia la publicación, renombra la original a
- * `-FULL` y reparte el stock. Una unidad por paso (canal 'ml'); reintentar saltea las 'ok'.
+ * Job "Pasar a Full" (services/mlFullSetup.js): en una ficha de User Products agrega la opción de
+ * venta y anota lo que se manda; en el resto copia la publicación, renombra la original a `-FULL` y
+ * reparte el stock. Una unidad por paso (canal 'ml'); reintentar saltea las 'ok'.
  */
 async function processFullJob(job, payload) {
   // Imports perezosos: solo este tipo de job los usa (y así los tests del worker no tienen que mockearlos).
   const { runFullSetup, fullSetupUnits } = await import('./mlFullSetup.js');
   const { isUserProductSeller } = await import('../lib/mlUserProducts.js');
   const { setTnStockManual } = await import('./tnManualWrites.js');
-  const { enqueueMlTask, getMlTaskStatus } = await import('../db.js');
+  const { enqueueMlTask, getMlTaskStatus, upsertFullPlan } = await import('../db.js');
   const { patchMlSku, refreshMlItemInSnapshot } = await import('./conflictsService.js');
   const mlApi = await import('../lib/mercadolibre.js');
   const keys = fullSetupUnits(payload);
@@ -213,6 +214,7 @@ async function processFullJob(job, payload) {
     setTnStockManual,
     enqueueMlTask,
     getMlTaskStatus,
+    upsertFullPlan,
     patchMlSku,
     refreshMlItem: (id) => refreshMlItemInSnapshot(token, id),
   });

@@ -26,6 +26,9 @@
           <i class="ti ti-truck" aria-hidden="true"></i><span class="pack-chip-name">Full {{ fullStock() }}</span>
         </button>
       }
+      @if (fullPlan(); as fp) {
+        <span class="pack-chip full-chip" [title]="fp.title"><i class="ti ti-truck" aria-hidden="true"></i><span class="pack-chip-name">{{ fp.label }}</span></span>
+      }
       <!-- Proveedor (vigente + config de descuento). Click abre el selector; lectura solo lo ve. -->
       <button type="button" class="supplier-chip" [class.empty]="!supplierLabel()" [disabled]="session.isReadOnly()"
               (click)="$event.stopPropagation(); editSupplier.emit()"

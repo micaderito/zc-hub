@@ -124,6 +124,9 @@
       @if (d.fullReserves?.length) {
         <zc-full-reserves [productKey]="d.key" [reserves]="d.fullReserves!" (changed)="onFullChanged($event)" />
       }
+      @if (d.fullPlans?.length) {
+        <zc-full-plans [productKey]="d.key" [plans]="d.fullPlans!" (changed)="onFullChanged($event)" />
+      }
 
       <div class="ph-seg" role="tablist">
         <button type="button" role="tab" [class.on]="phoneTab() === 'variants'" [attr.aria-selected]="phoneTab() === 'variants'" (click)="phoneTab.set('variants')">
@@ -307,7 +310,7 @@
           </div>
           <div class="hp-dhead-actions" *zcCanWrite>
             @if (canSetupFull(d)) {
-              <button type="button" class="zc-btn small" (click)="fullSetup.set(true)" title="Duplica la publicación: la original va a Full con SKU -FULL y la copia sigue sincronizada con TN">
+              <button type="button" class="zc-btn small" (click)="fullSetup.set(true)" title="Prepara la publicación para mandarla a Full: la de siempre va a Full y otra opción de venta sigue sincronizada con TN">
                 <i class="ti ti-building-warehouse"></i> Pasar a Full
               </button>
             }
@@ -373,6 +376,9 @@
 
         @if (d.fullReserves?.length) {
           <zc-full-reserves [productKey]="d.key" [reserves]="d.fullReserves!" (changed)="onFullChanged($event)" />
+        }
+        @if (d.fullPlans?.length) {
+          <zc-full-plans [productKey]="d.key" [plans]="d.fullPlans!" (changed)="onFullChanged($event)" />
         }
 
         <div class="hp-variants zc-card">

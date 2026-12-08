@@ -390,6 +390,92 @@ export async function findItemIdsBySellerSku(accessToken, sellerId, sku) {
   return Array.isArray(json?.results) ? json.results.map(String) : null;
 }
 
+/**
+ * Ítems (opciones de venta) de un User Product: GET /users/{seller}/items/search?user_product_id=.
+ * `null` si ML no contestó.
+ */
+export async function findItemIdsByUserProduct(accessToken, sellerId, userProductId) {
+  if (!userProductId || !sellerId) return null;
+  const res = await fetchWith429Retry(
+    `${BASE}/users/${sellerId}/items/search?user_product_id=${encodeURIComponent(userProductId)}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    'findItemIdsByUserProduct'
+  );
+  if (!res.ok) return null;
+  const json = await res.json().catch(() => null);
+  return Array.isArray(json?.results) ? json.results.map(String) : null;
+}
+
+/**
+ * "Agregar opción de venta": POST /user-products/{id}/items. El ítem nuevo hereda del User Product
+ * el stock, los atributos (SKU incluido) y las fotos; lleva su propio precio, tipo de publicación y
+ * envío. Doc: developers.mercadolibre.com.ar/es_ar/precio-variacion ("Agregar condición de venta").
+ */
+export async function addUserProductItem(accessToken, userProductId, body) {
+  const res = await fetchWith429Retry(
+    `${BASE}/user-products/${encodeURIComponent(userProductId)}/items`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    },
+    'addUserProductItem'
+  );
+  if (!res.ok) {
+    const errBody = await errorMessage(res);
+    console.error('[ML] addUserProductItem %s → HTTP %s: %s', userProductId, res.status, errBody);
+    throw Object.assign(new Error(errBody || `HTTP ${res.status}`), { mlStatus: res.status });
+  }
+  return res.json();
+}
+
+/**
+ * Stock de un User Product por ubicación: GET /user-products/{id}/stock.
+ * `{ locations: [{type, quantity}], version }` (`version` = header `x-version`, hace falta para
+ * escribir), o `null` si ML no contestó. Tipos: `selling_address` (depósito de la vendedora),
+ * `meli_facility` (Full), `seller_warehouse` (multi origen). Doc: es_ar/stock-distribuido.
+ */
+export async function getUserProductStock(accessToken, userProductId) {
+  if (!userProductId) return null;
+  const res = await fetchWith429Retry(
+    `${BASE}/user-products/${encodeURIComponent(userProductId)}/stock`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    'getUserProductStock'
+  );
+  if (!res.ok) return null;
+  const json = await res.json().catch(() => null);
+  if (!json) return null;
+  const version = res.headers?.get?.('x-version') ?? null;
+  return { locations: Array.isArray(json.locations) ? json.locations : [], version };
+}
+
+/**
+ * Escribe el stock del depósito de la vendedora sin tocar el de Full:
+ * PUT /user-products/{id}/stock/type/selling_address { quantity } con el header `x-version`.
+ * Devuelve `{ ok: true }`, `{ ok: false, conflict: true }` (409: la versión cambió, releer) o tira
+ * con el mensaje de ML. ML aplica el cambio en todas las opciones de venta, asincrónicamente.
+ */
+export async function setUserProductSellingStock(accessToken, userProductId, quantity, version) {
+  const res = await fetchWith429Retry(
+    `${BASE}/user-products/${encodeURIComponent(userProductId)}/stock/type/selling_address`,
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        ...(version != null ? { 'x-version': String(version) } : {})
+      },
+      body: JSON.stringify({ quantity: Math.max(0, Math.floor(Number(quantity) || 0)) })
+    },
+    'setUserProductSellingStock'
+  );
+  if (res.ok) return { ok: true };
+  if (res.status === 409) return { ok: false, conflict: true };
+  const errBody = await errorMessage(res);
+  console.error('[ML] setUserProductSellingStock %s → HTTP %s: %s', userProductId, res.status, errBody);
+  throw Object.assign(new Error(errBody || `HTTP ${res.status}`), { mlStatus: res.status });
+}
+
 /** Borra una variación de un ítem legacy: DELETE /items/{id}/variations/{variationId}. */
 export async function deleteItemVariation(accessToken, itemId, variationId) {
   return mlWrite(accessToken, 'DELETE', `/items/${itemId}/variations/${variationId}`, undefined, 'deleteItemVariation');

@@ -145,6 +145,34 @@ function scheduleSalesSweep() {
 }
 
 /**
+ * Envíos Full por opción de venta (services/mlFullPlans.js): cada 10 min mira si la mercadería de
+ * un envío ya llegó al depósito de ML (ubicación `meli_facility` del User Product) y avisa. ML no
+ * manda webhook de stock por ubicación todavía (`stock_locations` figura como "próximamente").
+ * Solo consulta los planes abiertos: con ninguno, una consulta chica a la base y nada a ML.
+ */
+const FULL_ACTIVATION_INTERVAL_MS = 10 * 60 * 1000;
+
+function scheduleFullActivationCheck() {
+  const check = async () => {
+    try {
+      const token = await getMlToken();
+      if (!token) return;
+      const [{ checkFullActivations }, db, ml, { refreshMlItemInSnapshot }] = await Promise.all([
+        import('./services/mlFullPlans.js'), import('./db.js'), import('./lib/mercadolibre.js'), import('./services/conflictsService.js'),
+      ]);
+      const changed = await checkFullActivations({ token, listFullPlans: db.listFullPlans, updateFullPlan: db.updateFullPlan, getUserProductStock: ml.getUserProductStock });
+      if (!changed.size) return;
+      const plans = await db.listFullPlans({ open: true, recentActiveDays: 1 });
+      const items = new Set(plans.filter((p) => changed.has(p.upId)).flatMap((p) => [p.fullItemId, p.normalItemId]).filter(Boolean));
+      for (const id of items) await refreshMlItemInSnapshot(token, id).catch((e) => console.warn('[Full] refresh %s: %s', id, e.message));
+    } catch (e) {
+      console.error('[Full] chequeo de activación:', e.message);
+    }
+  };
+  setInterval(check, FULL_ACTIVATION_INTERVAL_MS);
+}
+
+/**
  * Limpieza del store temporal de imágenes de crear-producto. `purgeOld()` existía desde siempre
  * pero no se llamaba desde ningún lado, así que data/tmp-images/ crecía sin límite.
  *
@@ -219,5 +247,6 @@ const LOCAL_TEST_MODE = process.env.LOCAL_TEST_MODE === '1';
     scheduleMlTokenRefresh();
     scheduleSalesSweep();
     scheduleTmpImagesPurge();
+    scheduleFullActivationCheck();
   });
 })();

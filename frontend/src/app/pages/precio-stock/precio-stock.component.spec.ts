@@ -244,6 +244,57 @@ describe('PrecioStockComponent', () => {
       expect(component.getDisplayStock(pair, 'ml')).toBe(5, 'vuelve a la foto del catálogo');
       expect(conflictsSpy.getActiveTasks).toHaveBeenCalled();
     });
+
+    it('al repartir, muestra lo guardado (Full y los dos canales) hasta que el catálogo lo confirma', async () => {
+      const reserve = (full: number, shared: number, tn: number) => ({
+        key: 'ml:MLA9', productName: 'Repuesto', sku: 'SKU2', fullSku: 'SKU2-FULL', name: null, mlMarked: false,
+        full: { itemId: 'MLA9', variationId: null, stock: full },
+        normal: { itemId: 'MLA2', variationId: 'V1', stock: shared },
+        tn: { productId: 2, variantId: 22, stock: tn },
+      });
+      const hub = jasmine.createSpyObj('HubProductsService', ['listFullReserves', 'splitFull']);
+      hub.listFullReserves.and.resolveTo({ reserves: [reserve(12, 5, 3)] });
+      TestBed.overrideProvider(HubProductsService, { useValue: hub });
+      await createAndLoad();
+      await fixture.whenStable();
+      const pair = component.analysis()!.matched.find((p) => p.sku === 'SKU2' || p.ml.sku === 'SKU2')!;
+
+      // TN ya cambió (4) y ML todavía no: sin el reparto esperado se vería "Stock distinto" y Full 12.
+      const after = buildAnalysis();
+      const p2 = after.matched.find((p) => p.sku === 'SKU2' || p.ml.sku === 'SKU2')!;
+      p2.tn.stock = 4;
+      conflictsSpy.getAnalysisPromise.and.returnValue(Promise.resolve(after));
+      hub.listFullReserves.and.resolveTo({ reserves: [reserve(12, 5, 4)] });
+      component.onFullSplitApplied([{ sku: 'SKU2', full: 8, shared: 4 }]);
+      component.onFullSplitDone('Listo.');
+      for (let i = 0; i < 5; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+        fixture.detectChanges();
+        await fixture.whenStable();
+      }
+      expect(component.analysis()!.matched.find((p) => p.sku === 'SKU2' || p.ml.sku === 'SKU2')!.tn.stock).toBe(4, 'el catálogo ya trae TN');
+      expect(component.getDisplayStock(pair, 'ml')).toBe(4);
+      expect(component.getDisplayStock(pair, 'tn')).toBe(4);
+      expect(component.getPairFull(pair)?.full.stock).toBe(8);
+      expect(component.fullExpected().has('SKU2')).toBeTrue();
+
+      // ML aplicó las dos publis: el catálogo lo confirma y se suelta.
+      const applied = buildAnalysis();
+      const p3 = applied.matched.find((p) => p.sku === 'SKU2' || p.ml.sku === 'SKU2')!;
+      p3.ml.stock = 4;
+      p3.tn.stock = 4;
+      conflictsSpy.getAnalysisPromise.and.returnValue(Promise.resolve(applied));
+      hub.listFullReserves.and.resolveTo({ reserves: [reserve(8, 4, 4)] });
+      component.onFullSplitDone('Listo.');
+      for (let i = 0; i < 5; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+        fixture.detectChanges();
+        await fixture.whenStable();
+      }
+      expect(component.fullExpected().has('SKU2')).toBeFalse();
+      expect(component.getPairFull(pair)?.full.stock).toBe(8);
+      fixture.destroy();
+    });
   });
 
   describe('input "Sincronizar stock en ambos"', () => {

@@ -163,3 +163,18 @@ test('linkCandidates ofrece las variantes del canal pedido que no tienen par en 
   assert.deepEqual(mlC.map((c) => `${c.itemId}/${c.variationId}`), ['MLA1/2', 'MLA2/null']);
   assert.equal(linkCandidates(catalog, 'tn', 'monob').length, 1);
 });
+
+test('dos opciones de venta del mismo User Product (comparten SKU) no son SKU repetido, marcada o no la Full', () => {
+  const up = (id, sku, extra = {}) => ml(id, null, sku, { format: 'up', familyName: 'Agenda Aura', domainId: 'MLA-AGENDAS', ...extra });
+  const tnRows = [tn(10, 1, 'AURA-BEIGE'), tn(10, 2, 'AURA-NEGRO')];
+  // Recién agregada la opción: ML todavía no marcó ninguna como Full.
+  const fresh = [up('MLA1', 'AURA-BEIGE', { upId: 'U1' }), up('MLA2', 'AURA-NEGRO', { upId: 'U2' }), up('MLA3', 'AURA-BEIGE', { upId: 'U1' }), up('MLA4', 'AURA-NEGRO', { upId: 'U2' })];
+  let [g] = buildHubProducts({ mlRows: fresh, tnRows });
+  assert.equal(g.status, 'linked');
+  assert.equal(g.rows.filter((r) => r.sameUpOption).length, 2);
+  // Con la opción Full marcada (markFullOptions): va como Full.
+  const marked = fresh.map((r) => (r.itemId === 'MLA3' || r.itemId === 'MLA4' ? { ...r, fullOption: true } : r));
+  [g] = buildHubProducts({ mlRows: marked, tnRows });
+  assert.equal(g.status, 'linked');
+  assert.equal(g.rows.filter((r) => r.full).length, 2);
+});

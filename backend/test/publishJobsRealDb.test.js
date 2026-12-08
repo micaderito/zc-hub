@@ -583,3 +583,42 @@ test(
     }
   },
 );
+
+test(
+  'ml_full_plans: upsert idempotente con el índice parcial, listFullPlans con activos recientes y updateFullPlan con onlyStatus',
+  { skip: hasDb ? false : 'requiere DATABASE_URL (correr con el .env symlinkeado del worktree, o el de backend/)' },
+  async () => {
+    const db = await import('../src/db.js');
+    const pg = (await import('pg')).default;
+    const pool = new pg.Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: process.env.DATABASE_URL?.includes('supabase') ? { rejectUnauthorized: false } : undefined,
+    });
+    assert.equal(await db.initDb(), true);
+    const sku = `t-fullplan-${Date.now()}`;
+    try {
+      const a = await db.upsertFullPlan({ groupKey: 'ml:T', sku, upId: 'MLAU-T', fullItemId: 'MLA-F', normalItemId: null, units: 4 });
+      assert.equal(a.status, 'planned');
+      // Reintentar el asistente: mismo plan abierto, unidades nuevas, no pisa un id ya conocido con null.
+      const b = await db.upsertFullPlan({ groupKey: 'ml:T', sku, upId: null, fullItemId: null, normalItemId: 'MLA-N', units: 6 });
+      assert.equal(b.id, a.id);
+      assert.deepEqual([b.units, b.upId, b.fullItemId, b.normalItemId], [6, 'MLAU-T', 'MLA-F', 'MLA-N']);
+
+      assert.equal(await db.updateFullPlan(a.id, { units: 9 }, { onlyStatus: ['sent'] }), null, 'onlyStatus no toca otro estado');
+      const sent = await db.updateFullPlan(a.id, { status: 'sent', sentUnits: 6, sentAt: new Date().toISOString() }, { onlyStatus: ['planned'] });
+      assert.equal(sent.status, 'sent');
+      // Enviado: el asistente no le cambia las unidades.
+      assert.equal((await db.upsertFullPlan({ sku, units: 1 })).units, 6);
+
+      await db.updateFullPlan(a.id, { status: 'active', activeAt: new Date().toISOString() });
+      assert.equal((await db.listFullPlans({ open: true, skus: [sku] })).length, 0, 'activo no es abierto');
+      assert.equal((await db.listFullPlans({ open: true, recentActiveDays: 30, skus: [sku] })).length, 1, 'activo reciente sí se lista');
+      // Con el anterior activo, el SKU puede tener otro plan abierto (el índice único es solo de los abiertos).
+      const c = await db.upsertFullPlan({ sku, units: 2 });
+      assert.notEqual(c.id, a.id);
+    } finally {
+      await pool.query(`DELETE FROM ml_full_plans WHERE sku = $1`, [sku]);
+      await pool.end();
+    }
+  },
+);
