@@ -90,19 +90,36 @@ describe('PairCardComponent', () => {
     expect(chip.textContent?.trim()).toBe('7 en depósito');
   });
 
-  it('con envío a Full por opción de venta muestra el chip y el detalle de la venta Full y la normal', () => {
+  it('con envío a Full por opción de venta muestra las dos opciones y el chip abre el panel del envío', () => {
     setInputs();
     const el: HTMLElement = fixture.nativeElement;
-    expect(el.querySelector('.full-options')).toBeNull();
+    expect(el.querySelector('.sale-opts')).toBeNull();
     fixture.componentRef.setInput('fullPlan', {
+      key: 'ml:MLA1',
+      productName: 'Agenda Aura',
       label: 'Full · a mandar 6',
       title: 'Envío a Full',
-      lines: ['Venta Full: $50.000 · precio Full $54.100 al activarse', 'Venta normal: $50.000 · 10 u. compartidas, sincroniza con TN'],
+      editable: true,
+      options: [
+        { kind: 'full', label: 'Venta Full', price: '$50.000', nextPrice: '$54.100', note: 'Vende con tu stock hasta que ML reciba la mercadería' },
+        { kind: 'normal', label: 'Venta normal', price: '$50.000', nextPrice: null, note: '10 u. compartidas · sincroniza con TN' },
+      ],
     });
     fixture.detectChanges();
-    expect(el.textContent).toContain('Full · a mandar 6');
-    const items = Array.from(el.querySelectorAll('.full-options li')).map((li) => li.textContent?.trim());
-    expect(items).toEqual(['Venta Full: $50.000 · precio Full $54.100 al activarse', 'Venta normal: $50.000 · 10 u. compartidas, sincroniza con TN']);
+    const opts = Array.from(el.querySelectorAll('.sale-opt'));
+    expect(opts.length).toBe(2);
+    expect(opts[0].classList).toContain('is-full');
+    expect(opts[0].textContent).toContain('→ $54.100 al activarse Full');
+    expect(opts[1].textContent).toContain('10 u. compartidas');
+
+    let opened = 0;
+    let collapsed = 0;
+    component.editFullPlan.subscribe(() => opened++);
+    component.toggleCollapse.subscribe(() => collapsed++);
+    const chip = Array.from(el.querySelectorAll<HTMLButtonElement>('button.full-chip')).find((b) => b.textContent?.includes('a mandar 6'))!;
+    chip.click();
+    expect(opened).toBe(1);
+    expect(collapsed).toBe(0, 'tocar el chip no pliega la tarjeta');
   });
 
   it('debería usar el SKU de ML como fallback cuando el par no tiene sku propio', () => {

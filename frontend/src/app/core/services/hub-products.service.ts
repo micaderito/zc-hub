@@ -160,12 +160,27 @@ export interface HubFullPlan {
   normalPrice?: number | null;
 }
 
-/** Chip de un envío a Full en Productos: texto corto, explicación y el detalle de cada opción de venta. */
+/** Una de las dos opciones de venta del mismo producto en ML (la que va a Full y la de envío propio). */
+export interface FullSaleOption {
+  kind: 'full' | 'normal';
+  label: string;
+  /** Precio de hoy en ML, ya formateado. */
+  price: string | null;
+  /** Precio Full que se pone cuando ML recibe la mercadería (solo la opción Full, si todavía falta). */
+  nextPrice: string | null;
+  note: string;
+}
+
+/** Envío a Full en Productos: chip, explicación, las dos opciones de venta y a qué producto abrir. */
 export interface FullPlanInfo {
+  /** Producto del hub (para abrir el panel del envío). */
+  key: string;
+  productName: string;
   label: string;
   title: string;
-  /** "Venta Full: ..." / "Venta normal: ...". */
-  lines: string[];
+  /** Todavía se pueden cambiar las unidades (no se registró el envío). */
+  editable: boolean;
+  options: FullSaleOption[];
 }
 
 /** Resultado de confirmar "Mandé unidades a Full": por plan, si ML encoló la resta y si TN la tomó. */

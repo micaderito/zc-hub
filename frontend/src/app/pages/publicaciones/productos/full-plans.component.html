@@ -1,6 +1,8 @@
-<section class="fr zc-card" aria-labelledby="fp-title">
+<section class="fr" [class.zc-card]="!embedded()" [class.fr-embedded]="embedded()" aria-labelledby="fp-title">
   <header class="fr-head">
-    <h3 id="fp-title"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Envío a Full</h3>
+    @if (!embedded()) {
+      <h3 id="fp-title"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Envío a Full</h3>
+    }
     @if (planned().length) {
       <div class="fr-actions" *zcCanWrite>
         <button type="button" class="zc-btn small" [disabled]="busy()" (click)="openSent()"><i class="ti ti-truck-delivery" aria-hidden="true"></i> Mandé unidades a Full…</button>

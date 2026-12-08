@@ -27,7 +27,12 @@
         </button>
       }
       @if (fullPlan(); as fp) {
-        <span class="pack-chip full-chip" [title]="fp.title"><i class="ti ti-truck" aria-hidden="true"></i><span class="pack-chip-name">{{ fp.label }}</span></span>
+        <!-- Envío a Full por opción de venta: abre el panel (unidades a mandar, "Mandé unidades"). -->
+        <button type="button" class="pack-chip full-chip" [title]="fp.title"
+                (click)="$event.stopPropagation(); editFullPlan.emit()">
+          <i class="ti ti-truck" aria-hidden="true"></i><span class="pack-chip-name">{{ fp.label }}</span>
+          @if (fp.editable && !session.isReadOnly()) { <i class="ti ti-pencil" aria-hidden="true"></i> }
+        </button>
       }
       <!-- Proveedor (vigente + config de descuento). Click abre el selector; lectura solo lo ve. -->
       <button type="button" class="supplier-chip" [class.empty]="!supplierLabel()" [disabled]="session.isReadOnly()"
@@ -61,12 +66,6 @@
     </div>
   </div>
 
-  @if (!isCollapsed() && fullPlan(); as fp) {
-    <!-- Opciones de venta del mismo producto en ML: la de Full y la normal. -->
-    <ul class="full-options">
-      @for (line of fp.lines; track line) { <li><i class="ti ti-truck" aria-hidden="true"></i>{{ line }}</li> }
-    </ul>
-  }
   @if (!isCollapsed()) {
     <!-- Canales -->
     <div class="channels">
@@ -98,6 +97,23 @@
             </div>
           </div>
         </div>
+        @if (fullPlan(); as fp) {
+          <!-- Las dos opciones de venta del mismo producto en ML: la que va a Full y la de envío propio. -->
+          <div class="sale-opts" aria-label="Opciones de venta en Mercado Libre">
+            @for (o of fp.options; track o.kind) {
+              <div class="sale-opt" [class.is-full]="o.kind === 'full'">
+                <span class="sale-opt-label">
+                  <i class="ti" [class.ti-truck]="o.kind === 'full'" [class.ti-building-store]="o.kind === 'normal'" aria-hidden="true"></i>{{ o.label }}
+                </span>
+                <span class="sale-opt-price">
+                  <b>{{ o.price ?? '—' }}</b>
+                  @if (o.nextPrice) { <small class="sale-opt-next" title="Se pone cuando ML recibe la mercadería">→ {{ o.nextPrice }} al activarse Full</small> }
+                </span>
+                <small class="sale-opt-note">{{ o.note }}</small>
+              </div>
+            }
+          </div>
+        }
       </div>
 
       <!-- Tienda Nube -->

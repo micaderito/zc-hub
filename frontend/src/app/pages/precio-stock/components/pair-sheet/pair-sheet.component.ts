@@ -37,10 +37,21 @@ import { FullPlanInfo } from '../../../../core/services/hub-products.service';
         <p class="ps-note"><i class="ti ti-building-warehouse" aria-hidden="true"></i> {{ depositoStock() }} u. en el depósito Marañón</p>
       }
       @if (fullPlan(); as fp) {
-        <p class="ps-note"><i class="ti ti-truck" aria-hidden="true"></i> {{ fp.label }}</p>
-        @for (line of fp.lines; track line) {
-          <p class="ps-note">{{ line }}</p>
-        }
+        <div class="ps-full">
+          <div class="ps-full-head">
+            <span><i class="ti ti-truck" aria-hidden="true"></i> {{ fp.label }}</span>
+            <button type="button" class="zc-btn small" (click)="editFullPlan.emit()">
+              @if (fp.editable && !session.isReadOnly()) { Cambiar envío } @else { Ver envío }
+            </button>
+          </div>
+          @for (o of fp.options; track o.kind) {
+            <div class="ps-full-opt" [class.is-full]="o.kind === 'full'">
+              <span>{{ o.label }}</span>
+              <b>{{ o.price ?? '—' }}</b>
+              <small>{{ o.nextPrice ? '→ ' + o.nextPrice + ' al activarse Full · ' : '' }}{{ o.note }}</small>
+            </div>
+          }
+        </div>
       }
       @if (fullStock() != null) {
         <p class="ps-note"><i class="ti ti-truck" aria-hidden="true"></i> Publi Full: {{ fullStock() }} u. propias (no sincroniza)</p>
@@ -112,6 +123,7 @@ export class PairSheetComponent implements OnInit {
   readonly hasAlert = input(false);
 
   readonly closed = output<void>();
+  readonly editFullPlan = output<void>();
   readonly syncStock = output<void>();
   readonly updatePrices = output<void>();
   readonly showHistory = output<void>();

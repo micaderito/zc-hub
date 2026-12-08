@@ -58,6 +58,8 @@ export class PairCardComponent {
   readonly editSupplier = output<void>();
   /** Abrir "Repartir stock con Full". */
   readonly editFull = output<void>();
+  /** Abrir el panel del envío a Full (unidades a mandar, "Mandé unidades"). */
+  readonly editFullPlan = output<void>();
   readonly selectToggle = output<void>();
 
   protected mlLabel = mlLabel;

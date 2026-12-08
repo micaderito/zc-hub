@@ -29,7 +29,9 @@ import { ProductHistoryDialogComponent } from './components/product-history-dial
 import { PacksTabComponent } from './components/packs-tab/packs-tab.component';
 import { PacksService } from '../../core/services/packs.service';
 import { DepositoService } from '../../core/services/deposito.service';
-import { FullPlanInfo, HubFullReserve, HubProductsService } from '../../core/services/hub-products.service';
+import { FullPlanInfo, FullSaleOption, HubFullReserve, HubProductsService } from '../../core/services/hub-products.service';
+import { FullPlansComponent } from '../publicaciones/productos/full-plans.component';
+import { BottomSheetComponent } from '../../shared/components/bottom-sheet/bottom-sheet.component';
 import { FullSplitDialogComponent } from '../../shared/components/full-split-dialog/full-split-dialog.component';
 import { AlertsService, ALERTS_RULES_QUERY_KEY } from '../../core/services/alerts.service';
 import { PRODUCT_SUPPLIERS_QUERY_KEY, PricingService, SkuSupplierInfo } from '../../core/services/pricing.service';
@@ -57,7 +59,7 @@ const parsePage = (v: string | null): number => Math.max(1, Math.floor(Number(v)
 @Component({
   selector: 'app-precio-stock',
   standalone: true,
-  imports: [RouterLink, CurrencyPipe, SearchBarComponent, PaginationComponent, ConfirmDialogComponent, TabsComponent, ProductFiltersComponent, PairCardComponent, ProductHistoryDialogComponent, PacksTabComponent, ProductSupplierDialogComponent, PairRowComponent, PairSheetComponent, PhoneFiltersComponent, FullSplitDialogComponent],
+  imports: [RouterLink, CurrencyPipe, SearchBarComponent, PaginationComponent, ConfirmDialogComponent, TabsComponent, ProductFiltersComponent, PairCardComponent, ProductHistoryDialogComponent, PacksTabComponent, ProductSupplierDialogComponent, PairRowComponent, PairSheetComponent, PhoneFiltersComponent, FullSplitDialogComponent, FullPlansComponent, BottomSheetComponent],
   templateUrl: './precio-stock.component.html',
   styleUrl: './precio-stock.component.scss'
 })
@@ -314,7 +316,7 @@ export class PrecioStockComponent {
       let title: string;
       if (p.status === 'planned') {
         label = `Full · a mandar ${p.units}`;
-        title = `Envío a Full: ${p.units} u. a mandar. El stock queda entero hasta que confirmes "Mandé unidades a Full" en Publicaciones.`;
+        title = `Envío a Full: ${p.units} u. a mandar. Tocá para cambiar las unidades o registrar el envío.`;
       } else if (p.status === 'sent') {
         label = `Full · mandaste ${p.sentUnits ?? p.units}`;
         title = `Mandaste ${p.sentUnits ?? p.units} u. a Full: esperando que Mercado Libre las reciba.`;
@@ -326,22 +328,47 @@ export class PrecioStockComponent {
         continue;
       }
       const active = p.status === 'active';
-      const full: string[] = [];
-      const fullNow = money(p.fullItemPrice);
-      const fullLater = money(p.fullPrice);
-      if (fullNow) full.push(fullNow);
-      if (fullLater && !p.priceAppliedAt && p.fullPrice !== p.fullItemPrice) full.push(`precio Full ${fullLater} al activarse`);
-      full.push(active ? (p.fullStock != null ? `${p.fullStock} u. en el depósito de ML` : 'stock en el depósito de ML') : 'vende con tu stock hasta que ML reciba la mercadería');
-      const normal: string[] = [];
-      const normalNow = money(p.normalPrice);
-      if (normalNow) normal.push(normalNow);
-      if (p.own != null) normal.push(`${p.own} u. ${active ? 'propias' : 'compartidas'}, sincroniza con TN`);
-      const lines = [`Venta Full: ${full.join(' · ')}`];
-      if (normal.length) lines.push(`Venta normal: ${normal.join(' · ')}`);
-      idx.set(p.sku, { label, title: `${title}\n${lines.join('\n')}`, lines });
+      const nextPrice = money(p.fullPrice) && !p.priceAppliedAt && p.fullPrice !== p.fullItemPrice ? money(p.fullPrice) : null;
+      const options: FullSaleOption[] = [
+        {
+          kind: 'full',
+          label: 'Venta Full',
+          price: money(p.fullItemPrice),
+          nextPrice,
+          note: active
+            ? (p.fullStock != null ? `${p.fullStock} u. en el depósito de ML` : 'Stock en el depósito de ML')
+            : 'Vende con tu stock hasta que ML reciba la mercadería',
+        },
+        {
+          kind: 'normal',
+          label: 'Venta normal',
+          price: money(p.normalPrice),
+          nextPrice: null,
+          note: p.own != null ? `${p.own} u. ${active ? 'propias' : 'compartidas'} · sincroniza con TN` : 'Sincroniza con TN',
+        },
+      ];
+      idx.set(p.sku, { key: p.key, productName: p.productName, label, title, editable: p.status === 'planned', options });
     }
     return idx;
   });
+
+  /** Panel del envío a Full abierto desde el chip (unidades, "Mandé unidades", cancelar). */
+  readonly fullPlanOpen = signal<{ key: string; productName: string } | null>(null);
+  readonly fullPlanOpenPlans = computed(() => {
+    const open = this.fullPlanOpen();
+    return open ? (this.fullReservesQuery.data()?.plans ?? []).filter((p) => p.key === open.key) : [];
+  });
+
+  openFullPlan(pair: { ml: MlRow; tn: TnRow; sku?: string }): void {
+    const fp = this.getPairFullPlan(pair);
+    if (fp) this.fullPlanOpen.set({ key: fp.key, productName: fp.productName });
+  }
+
+  onFullPlanChanged(message: string): void {
+    this.fullNotice.set(message);
+    void this.queryClient.invalidateQueries({ queryKey: FULL_RESERVES_QUERY_KEY });
+    void this.queryClient.invalidateQueries({ queryKey: [...ANALYSIS_BASE_KEY] });
+  }
 
   getPairFullPlan(pair: { ml: MlRow; tn: TnRow; sku?: string }): FullPlanInfo | null {
     const sku = pair.sku || pair.ml.sku || pair.tn.sku;
