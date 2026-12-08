@@ -106,7 +106,7 @@
                   <i class="ti" [class.ti-truck]="o.kind === 'full'" [class.ti-building-store]="o.kind === 'normal'" aria-hidden="true"></i>{{ o.label }}
                 </span>
                 <span class="sale-opt-price">
-                  <b>{{ o.price ?? '—' }}</b>
+                  @if (o.price) { <b>{{ o.price }}</b> }
                   @if (o.nextPrice) { <small class="sale-opt-next" title="Se pone cuando ML recibe la mercadería">→ {{ o.nextPrice }} al activarse Full</small> }
                 </span>
                 <small class="sale-opt-note">{{ o.note }}</small>

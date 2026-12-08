@@ -47,7 +47,7 @@ import { FullPlanInfo } from '../../../../core/services/hub-products.service';
           @for (o of fp.options; track o.kind) {
             <div class="ps-full-opt" [class.is-full]="o.kind === 'full'">
               <span>{{ o.label }}</span>
-              <b>{{ o.price ?? '—' }}</b>
+              @if (o.price) { <b>{{ o.price }}</b> }
               <small>{{ o.nextPrice ? '→ ' + o.nextPrice + ' al activarse Full · ' : '' }}{{ o.note }}</small>
             </div>
           }
