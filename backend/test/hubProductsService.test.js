@@ -191,3 +191,15 @@ test('opciones de venta del mismo User Product: un solo producto, la segunda com
   assert.equal(groups[0].status, 'linked');
   assert.equal(groups[0].rows.filter((r) => r.sameUpOption).length, 1);
 });
+
+test('markFullOptions: con la marca de ML en todas las opciones, la del plan de Full es la Full (Aura 2026-12-08)', async () => {
+  const { markFullOptions, isFullRow } = await import('../src/lib/mlFull.js');
+  const rows = [
+    { itemId: 'MLA1', sku: 'A', upId: 'U1', full: true },
+    { itemId: 'MLA9', sku: 'A', upId: 'U1', full: true },
+  ];
+  markFullOptions(rows);
+  assert.deepEqual(rows.filter(isFullRow), [], 'sin plan no se sabe cuál es');
+  markFullOptions(rows, new Set(['MLA1']));
+  assert.deepEqual(rows.filter(isFullRow).map((r) => r.itemId), ['MLA1']);
+});
