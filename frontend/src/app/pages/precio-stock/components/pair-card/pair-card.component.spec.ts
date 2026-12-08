@@ -90,6 +90,21 @@ describe('PairCardComponent', () => {
     expect(chip.textContent?.trim()).toBe('7 en depósito');
   });
 
+  it('con envío a Full por opción de venta muestra el chip y el detalle de la venta Full y la normal', () => {
+    setInputs();
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelector('.full-options')).toBeNull();
+    fixture.componentRef.setInput('fullPlan', {
+      label: 'Full · a mandar 6',
+      title: 'Envío a Full',
+      lines: ['Venta Full: $50.000 · precio Full $54.100 al activarse', 'Venta normal: $50.000 · 10 u. compartidas, sincroniza con TN'],
+    });
+    fixture.detectChanges();
+    expect(el.textContent).toContain('Full · a mandar 6');
+    const items = Array.from(el.querySelectorAll('.full-options li')).map((li) => li.textContent?.trim());
+    expect(items).toEqual(['Venta Full: $50.000 · precio Full $54.100 al activarse', 'Venta normal: $50.000 · 10 u. compartidas, sincroniza con TN']);
+  });
+
   it('debería usar el SKU de ML como fallback cuando el par no tiene sku propio', () => {
     setInputs({ pair: { ml: makeMlRow({ sku: 'SKU-ML' }), tn: makeTnRow({ sku: null }) } });
 

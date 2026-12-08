@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
 import { MlRow, TnRow } from '../../../../core/services/conflicts.service';
 import { ProductThumbComponent } from '../../../../shared/components/product-thumb/product-thumb.component';
+import { FullPlanInfo } from '../../../../core/services/hub-products.service';
 
 export type PairRowState = 'same' | 'diff' | 'out' | 'busy';
 
@@ -68,7 +69,7 @@ export class PairRowComponent {
   /** Stock propio de la publi Full del SKU (`null` = sin publi Full con reserva). */
   readonly fullStock = input<number | null>(null);
   /** Envío a Full por opción de venta: texto corto del chip y su explicación. */
-  readonly fullPlan = input<{ label: string; title: string } | null>(null);
+  readonly fullPlan = input<FullPlanInfo | null>(null);
   readonly stockML = input.required<number>();
   readonly stockTN = input.required<number>();
   readonly priceML = input<number>(0);

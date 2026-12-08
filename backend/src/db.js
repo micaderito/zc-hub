@@ -683,6 +683,9 @@ export async function initDb() {
       );
     `);
     await p.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_ml_full_plans_open ON ml_full_plans (sku) WHERE status IN ('planned', 'sent');`);
+    // Precio Full guardado por el asistente: se aplica cuando ML recibe la mercadería (mlFullPlans.js).
+    await p.query(`ALTER TABLE ml_full_plans ADD COLUMN IF NOT EXISTS full_price NUMERIC(12,2);`);
+    await p.query(`ALTER TABLE ml_full_plans ADD COLUMN IF NOT EXISTS price_applied_at TIMESTAMPTZ;`);
     // Precarga los dos insumos de embalaje que ya se guardan en Marañón. Solo si la tabla está
     // vacía: así una fila borrada a mano (ya no se compra ese insumo) no resucita en cada reinicio.
     const depositoCount = await p.query(`SELECT COUNT(*)::int AS n FROM deposito_stock`);
@@ -5188,6 +5191,8 @@ function mapFullPlan(r) {
     sentAt: iso(r.sent_at),
     activeAt: iso(r.active_at),
     needsConfirm: !!r.needs_confirm,
+    fullPrice: r.full_price != null ? Number(r.full_price) : null,
+    priceAppliedAt: iso(r.price_applied_at),
     actor: r.actor,
     createdAt: iso(r.created_at),
     updatedAt: iso(r.updated_at),
@@ -5198,21 +5203,22 @@ function mapFullPlan(r) {
  * Crea o actualiza el plan abierto del SKU (idempotente: reintentar el asistente no duplica).
  * Un plan ya `sent` solo actualiza los ids; las unidades de uno enviado no se cambian acá.
  */
-export async function upsertFullPlan({ groupKey, sku, upId, fullItemId, normalItemId, units, actor = null }) {
+export async function upsertFullPlan({ groupKey, sku, upId, fullItemId, normalItemId, units, actor = null, fullPrice = null }) {
   const p = getPool();
   if (!p) throw new Error('Sin base de datos');
   const r = await p.query(
-    `INSERT INTO ml_full_plans (group_key, sku, up_id, full_item_id, normal_item_id, units, actor)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
+    `INSERT INTO ml_full_plans (group_key, sku, up_id, full_item_id, normal_item_id, units, actor, full_price)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      ON CONFLICT (sku) WHERE status IN ('planned', 'sent') DO UPDATE SET
        group_key = EXCLUDED.group_key,
        up_id = COALESCE(EXCLUDED.up_id, ml_full_plans.up_id),
        full_item_id = COALESCE(EXCLUDED.full_item_id, ml_full_plans.full_item_id),
        normal_item_id = COALESCE(EXCLUDED.normal_item_id, ml_full_plans.normal_item_id),
        units = CASE WHEN ml_full_plans.status = 'planned' THEN EXCLUDED.units ELSE ml_full_plans.units END,
+       full_price = COALESCE(EXCLUDED.full_price, ml_full_plans.full_price),
        updated_at = NOW()
      RETURNING *`,
-    [groupKey ?? null, sku, upId ?? null, fullItemId ?? null, normalItemId ?? null, Math.max(0, Math.floor(Number(units) || 0)), actor]
+    [groupKey ?? null, sku, upId ?? null, fullItemId ?? null, normalItemId ?? null, Math.max(0, Math.floor(Number(units) || 0)), actor, Number(fullPrice) > 0 ? Number(fullPrice) : null]
   );
   return mapFullPlan(r.rows[0]);
 }
@@ -5250,7 +5256,7 @@ export async function getFullPlan(id) {
 
 const FULL_PLAN_FIELDS = {
   units: 'units', status: 'status', sentUnits: 'sent_units', sentAt: 'sent_at', activeAt: 'active_at',
-  needsConfirm: 'needs_confirm', fullItemId: 'full_item_id', normalItemId: 'normal_item_id', upId: 'up_id',
+  needsConfirm: 'needs_confirm', fullPrice: 'full_price', priceAppliedAt: 'price_applied_at', fullItemId: 'full_item_id', normalItemId: 'normal_item_id', upId: 'up_id',
 };
 
 /**

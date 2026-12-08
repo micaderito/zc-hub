@@ -273,7 +273,7 @@ async function storeSnapshot(data, source = 'parche') {
   if (Array.isArray(data?.mlRows)) data.mlRows = data.mlRows.filter((r) => r?.status !== 'closed');
   // Opción Full de un User Product con varias opciones de venta (ver lib/mlFull.js): se recalcula
   // en cada guardado, así la marca siempre corresponde a las filas que hay.
-  markFullOptions(data.mlRows);
+  markFullOptions(data.mlRows, await fullPlanItemIds());
   const { renames, skipped } = detectSkuRenames(lastSkuIndex, data);
   lastSkuIndex = skuIndex(data);
   memSnapshot = { at: Date.now(), data };
@@ -323,6 +323,23 @@ function crawlAndStore() {
   return crawlInFlight;
 }
 
+/**
+ * Ítems que el asistente "Pasar a Full" anotó como la opción que va a Full (`ml_full_plans`, sin los
+ * cancelados). Ver `markFullOptions`. La tabla es chica; import perezoso para no sumarle una
+ * dependencia a los mocks de db.js de los tests.
+ */
+async function fullPlanItemIds() {
+  if (!hasDatabase()) return null;
+  try {
+    const db = await import('../db.js');
+    const plans = (await db.listFullPlans?.({})) || [];
+    return new Set(plans.filter((p) => p.status !== 'cancelled' && p.fullItemId).map((p) => String(p.fullItemId)));
+  } catch (e) {
+    console.warn('[Full] planes para marcar la opción Full:', e.message);
+    return null;
+  }
+}
+
 /** User Products con más de una opción de venta (ítem) en las filas. */
 function sharedUpIds(mlRows) {
   const items = new Map();
@@ -354,7 +371,7 @@ export async function applySharedUpLocations(rows, onlyUp = null, deps = {}) {
     const own = locationQty(stock.locations, 'selling_address') ?? 0;
     const full = locationQty(stock.locations, 'meli_facility') ?? 0;
     const upRows = rows.filter((r) => r.upId === up);
-    markFullOptions(upRows);
+    markFullOptions(upRows, await fullPlanItemIds());
     for (const r of upRows) r.stock = r.fullOption ? full : own;
   }
 }

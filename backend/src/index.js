@@ -160,7 +160,7 @@ function scheduleFullActivationCheck() {
       const [{ checkFullActivations }, db, ml, { refreshMlItemInSnapshot }] = await Promise.all([
         import('./services/mlFullPlans.js'), import('./db.js'), import('./lib/mercadolibre.js'), import('./services/conflictsService.js'),
       ]);
-      const changed = await checkFullActivations({ token, listFullPlans: db.listFullPlans, updateFullPlan: db.updateFullPlan, getUserProductStock: ml.getUserProductStock });
+      const changed = await checkFullActivations({ token, listFullPlans: db.listFullPlans, updateFullPlan: db.updateFullPlan, getUserProductStock: ml.getUserProductStock, enqueueMlTask: db.enqueueMlTask });
       if (!changed.size) return;
       const plans = await db.listFullPlans({ open: true, recentActiveDays: 1 });
       const items = new Set(plans.filter((p) => changed.has(p.upId)).flatMap((p) => [p.fullItemId, p.normalItemId]).filter(Boolean));
