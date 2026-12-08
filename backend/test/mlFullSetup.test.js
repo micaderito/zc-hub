@@ -386,7 +386,7 @@ test('buildOptionBody: solo lo de cada opción (sin título, atributos, fotos ni
   });
   assert.deepEqual(Object.keys(body).sort(), ['buying_mode', 'category_id', 'currency_id', 'listing_type_id', 'price', 'sale_terms', 'shipping']);
   assert.deepEqual(body.sale_terms, [{ id: 'WARRANTY_TYPE', value_id: '1' }, { id: 'WARRANTY_TIME', value_name: '30 días' }]);
-  assert.deepEqual(body.shipping, { mode: 'me2', free_shipping: true, local_pick_up: false });
+  assert.deepEqual(body.shipping, { mode: 'me2', free_shipping: true }, 'sin local_pick_up: ML lo rechaza en una opción de venta');
 });
 
 test('runFullSetup (opción de venta): agrega la opción al mismo producto, anota las unidades y no renombra ni toca stock', async () => {
@@ -447,4 +447,18 @@ test('runFullSetup (opción de venta): si ML rechaza la opción nueva no anota n
   assert.equal(res.ok, 0);
   assert.deepEqual(reports, [['option:AURA-BEIGE', 'error']]);
   assert.equal(calls.plans.length, 0);
+});
+
+test('planFullSetup: un User Product que ya tiene su opción de venta sale una vez y bloqueado', () => {
+  const [group] = buildHubProducts({
+    mlRows: [
+      { itemId: 'MLA1', variationId: null, sku: 'RAYADA', stock: 50, title: 'Repuesto', format: 'up', upId: 'U1' },
+      { itemId: 'MLA9', variationId: null, sku: 'RAYADA', stock: 50, title: 'Repuesto', format: 'up', upId: 'U1' },
+    ],
+    tnRows: [],
+  });
+  const plan = planFullSetup(group);
+  assert.equal(plan.publications.length, 1, 'la opción no queda como publicación aparte');
+  assert.equal(plan.publications[0].variants.length, 1);
+  assert.match(plan.publications[0].variants[0].blocked, /opción de venta/);
 });
