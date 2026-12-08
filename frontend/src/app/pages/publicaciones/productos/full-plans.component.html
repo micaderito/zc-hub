@@ -1,0 +1,103 @@
+<section class="fr zc-card" aria-labelledby="fp-title">
+  <header class="fr-head">
+    <h3 id="fp-title"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Envío a Full</h3>
+    @if (planned().length) {
+      <div class="fr-actions" *zcCanWrite>
+        <button type="button" class="zc-btn small" [disabled]="busy()" (click)="openSent()"><i class="ti ti-truck-delivery" aria-hidden="true"></i> Mandé unidades a Full…</button>
+      </div>
+    }
+  </header>
+  <p class="fr-note">
+    Mismo producto de Mercado Libre con dos opciones de venta: comparten SKU y stock. Cada venta descuenta del stock de su envío; las que salen de Full no tocan Tienda Nube.
+  </p>
+
+  <ul class="fr-rows">
+    @for (p of plans(); track p.id) {
+      <li class="fr-row">
+        <div class="fr-name">
+          <b>{{ label(p) }}</b> <code>{{ p.sku }}</code>
+          <span class="fr-marked">{{ statusLabel(p) }}</span>
+        </div>
+        @if (p.status === 'planned') {
+          <label class="fr-num fr-units">
+            <small>A mandar</small>
+            <input type="number" inputmode="numeric" min="0" [value]="p.units" [disabled]="busy()"
+                   (change)="setUnits(p, $any($event.target).value)" [attr.aria-label]="'Unidades a mandar de ' + label(p)" />
+          </label>
+        } @else {
+          <div class="fr-num"><small>{{ p.status === 'active' ? 'En Full' : 'Mandaste' }}</small><b>{{ p.status === 'active' && p.fullStock != null ? p.fullStock : (p.sentUnits ?? p.units) }}</b></div>
+        }
+        <div class="fr-num"><small>{{ p.status === 'active' ? 'Tu stock' : 'Stock hoy' }}</small><b>{{ p.own ?? '—' }}</b></div>
+        @if (p.needsConfirm) {
+          <p class="fr-warn">
+            <i class="ti ti-alert-triangle" aria-hidden="true"></i>
+            @if (p.status === 'active') {
+              Mercado Libre ya tiene la mercadería. Revisá que tu stock propio ({{ p.own ?? '—' }} en ML, {{ p.tn ?? '—' }} en TN) sea lo que te quedó: si ML también descontó lo que mandaste, corregilo en Productos.
+            } @else {
+              Mercado Libre ya tiene stock en Full y el envío no se registró acá. Tocá "Mandé unidades a Full" para restar lo que mandaste.
+            }
+          </p>
+        }
+        <div class="fr-actions fr-row-actions" *zcCanWrite>
+          @if (p.needsConfirm && p.status === 'active') {
+            <button type="button" class="zc-btn small" [disabled]="busy()" (click)="ack(p)">Ya lo revisé</button>
+          }
+          @if (p.status === 'planned' || p.status === 'sent') {
+            <button type="button" class="zc-btn small ghost" [disabled]="busy()" (click)="cancel(p)">Cancelar envío</button>
+          }
+        </div>
+      </li>
+    }
+  </ul>
+  @if (error() && !sentOpen()) { <p class="fr-error" role="alert">{{ error() }}</p> }
+</section>
+
+@if (sentOpen()) {
+  <div class="fr-backdrop" (click)="sentOpen.set(false)">
+    <div class="fr-card" (click)="$event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="fp-sent-title">
+      <header>
+        <h2 id="fp-sent-title"><i class="ti ti-truck-delivery" aria-hidden="true"></i> Mandé unidades a Full</h2>
+        @if (!preview()) {
+          <p>Cargá cuántas se llevó Mercado Libre de cada una (0 si no salió en este retiro: queda pendiente). En el paso siguiente ves los números antes de guardar.</p>
+        } @else {
+          <p>Así queda tu stock propio. Revisalo antes de confirmar: si Mercado Libre ya lo descontó, no confirmes.</p>
+        }
+      </header>
+      @if (!preview()) {
+        <ul class="fr-sent">
+          @for (p of planned(); track p.id) {
+            <li>
+              <div class="fr-name"><b>{{ label(p) }}</b> <span>stock hoy {{ p.own ?? '—' }}</span></div>
+              <label class="fr-units">
+                <span>Se llevaron</span>
+                <input type="number" inputmode="numeric" min="0" [value]="sentUnits()[p.id] ?? p.units" (change)="setSent(p, $any($event.target).value)" />
+              </label>
+            </li>
+          }
+        </ul>
+      } @else {
+        <ul class="fr-sent">
+          @for (it of preview()!; track it.planId) {
+            <li>
+              <div class="fr-name"><b>{{ it.name || it.sku }}</b> <span>mandaste {{ it.units }}</span></div>
+              <p class="fr-effect">
+                Mercado Libre: {{ it.ml.before }} → <b>{{ it.ml.after }}</b>
+                @if (it.tn) { · Tienda Nube: {{ it.tn.before }} → <b>{{ it.tn.after }}</b> }
+              </p>
+            </li>
+          }
+        </ul>
+      }
+      @if (error()) { <p class="fr-error" role="alert">{{ error() }}</p> }
+      <footer>
+        @if (!preview()) {
+          <button type="button" class="zc-btn" (click)="sentOpen.set(false)">Cancelar</button>
+          <button type="button" class="zc-btn primary" [disabled]="busy()" (click)="review()">{{ busy() ? 'Leyendo…' : 'Ver cómo queda' }}</button>
+        } @else {
+          <button type="button" class="zc-btn" [disabled]="busy()" (click)="preview.set(null)">Atrás</button>
+          <button type="button" class="zc-btn primary" [disabled]="busy()" (click)="confirmSent()">{{ busy() ? 'Guardando…' : 'Confirmar' }}</button>
+        }
+      </footer>
+    </div>
+  </div>
+}

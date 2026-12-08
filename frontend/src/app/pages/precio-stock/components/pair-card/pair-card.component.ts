@@ -29,6 +29,8 @@ export class PairCardComponent {
   readonly depositoStock = input(0);
   /** Stock propio de la publi Full del SKU (`null` = no tiene publi Full con reserva). */
   readonly fullStock = input<number | null>(null);
+  /** Envío a Full por opción de venta (mismo SKU en ML): texto corto del chip y su explicación. */
+  readonly fullPlan = input<{ label: string; title: string } | null>(null);
   readonly prices = input.required<PairPrices>();
   readonly displayStockML = input.required<number>();
   readonly displayStockTN = input.required<number>();

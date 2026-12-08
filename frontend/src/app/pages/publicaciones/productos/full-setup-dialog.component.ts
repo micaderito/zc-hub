@@ -80,6 +80,12 @@ export class FullSetupDialogComponent implements OnInit, OnDestroy {
   readonly pub = computed<FullPlanPublication | null>(() => this.plan()?.publications.find((p) => p.id === this.pubId()) ?? null);
   /** Una clásica o un ítem simple pasa entero a la logística Full; una ficha UP, ítem por ítem. */
   readonly wholeItem = computed(() => this.pub()?.format !== 'up');
+  /**
+   * Ficha de User Products: no se copia ni se renombra. Se le agrega una opción de venta al mismo
+   * producto (comparten SKU y stock) y se anota cuántas unidades se mandan; el stock se descuenta
+   * cuando la usuaria confirma el envío (CLAUDE.md, "Envíos Full").
+   */
+  readonly optionMode = computed(() => this.pub()?.format === 'up');
   readonly rows = computed(() => {
     const p = this.pub();
     if (!p) return [];
@@ -91,7 +97,9 @@ export class FullSetupDialogComponent implements OnInit, OnDestroy {
     });
   });
   readonly chosen = computed(() => this.rows().filter((r) => r.full));
-  readonly invalid = computed(() => this.chosen().some((r) => r.reserve < 0 || r.reserve > r.v.stock || !Number.isInteger(r.reserve)));
+  readonly invalid = computed(() => this.chosen().some((r) => r.reserve < 0 || (!this.optionMode() && r.reserve > r.v.stock) || !Number.isInteger(r.reserve)));
+  /** Opción de venta: alguna variante manda más de lo que tiene cargado hoy (se avisa, no se bloquea). */
+  readonly overStock = computed(() => this.optionMode() && this.chosen().some((r) => r.reserve > r.v.stock));
   readonly canContinue = computed(() => this.chosen().length > 0 && !this.invalid());
   readonly jobDone = computed(() => ['done', 'error', 'cancelled'].includes(this.jobStatus() ?? ''));
   readonly unitsOk = computed(() => this.units().filter((u) => u.status === 'ok').length);
@@ -132,6 +140,11 @@ export class FullSetupDialogComponent implements OnInit, OnDestroy {
     const cur = c[key];
     if (!cur) return;
     this.choices.set({ ...c, [key]: { ...cur, full: !cur.full } });
+  }
+
+  /** En el modo opción de venta las unidades no tienen tope: el stock se puede cargar después. */
+  maxFor(stock: number): number {
+    return this.optionMode() ? Number.MAX_SAFE_INTEGER : stock;
   }
 
   setReserve(key: string, raw: string | number, max: number): void {
@@ -232,7 +245,7 @@ export class FullSetupDialogComponent implements OnInit, OnDestroy {
     try {
       const { jobId } = await this.hub.startFull(this.productKey(), {
         publicationId: p.id,
-        variants: this.rows().map((r) => ({ itemId: r.v.itemId, variationId: r.v.variationId, full: r.full, reserve: r.reserve })),
+        variants: this.rows().map((r) => ({ itemId: r.v.itemId, variationId: r.v.variationId, full: r.full, reserve: r.reserve, ...(this.optionMode() ? { units: r.reserve } : {}) })),
         prices: this.applyPrice()
           ? this.priceItems().map((it) => ({ itemId: it.itemId, price: this.prices()[it.itemId] ?? it.suggested })).filter((x) => x.price > 0)
           : [],
@@ -267,6 +280,8 @@ export class FullSetupDialogComponent implements OnInit, OnDestroy {
     const i = u.unitKey.indexOf(':');
     const step = u.unitKey.slice(0, i);
     const sku = u.unitKey.slice(i + 1);
+    if (step === 'option') return `Agregar la opción de venta con envío propio (${sku})`;
+    if (step === 'plan') return `Anotar lo que mandás a Full (${sku})`;
     if (step === 'copy') return `Crear la publicación normal (${sku})`;
     if (step === 'rename') return `Renombrar la original a ${sku}-FULL`;
     if (step === 'stock') return `Repartir el stock de ${sku}`;

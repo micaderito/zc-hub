@@ -17,6 +17,7 @@ import { CanWriteDirective } from '../../../shared/directives/can-write.directiv
 import { LinkVariantDialogComponent } from './link-variant-dialog.component';
 import { FullSetupDialogComponent } from './full-setup-dialog.component';
 import { FullReservesComponent } from './full-reserves.component';
+import { FullPlansComponent } from './full-plans.component';
 import { PHONE_QUERY, mediaSignal } from '../../../shared/utils/media-signal';
 
 const PER_PAGE = 30;
@@ -44,7 +45,7 @@ export const HUB_STATUS_META: Record<HubStatus, { label: string; cls: 'ok' | 'wa
 @Component({
   selector: 'zc-hub-products',
   standalone: true,
-  imports: [NgTemplateOutlet, RouterLink, SearchBarComponent, PaginationComponent, ProductThumbComponent, CanWriteDirective, LinkVariantDialogComponent, FullSetupDialogComponent, FullReservesComponent],
+  imports: [NgTemplateOutlet, RouterLink, SearchBarComponent, PaginationComponent, ProductThumbComponent, CanWriteDirective, LinkVariantDialogComponent, FullSetupDialogComponent, FullReservesComponent, FullPlansComponent],
   templateUrl: './hub-products.component.html',
   styleUrls: ['./hub-products.component.scss', './hub-products-phone.component.scss'],
 })
@@ -306,8 +307,10 @@ export class HubProductsComponent {
   }
 
   /** "Pasar a Full": solo si tiene una publicación de ML y todavía no tiene su publi Full. */
-  canSetupFull(d: { ml: { full?: boolean }[]; hasFull?: boolean }): boolean {
-    return !d.hasFull && d.ml.some((p) => !p.full);
+  canSetupFull(d: { ml: { full?: boolean }[]; hasFull?: boolean; fullPlans?: { status: string }[] }): boolean {
+    // Con un envío a Full abierto (opción de venta) tampoco: ya se pasó.
+    const openPlan = (d.fullPlans ?? []).some((p) => p.status === 'planned' || p.status === 'sent');
+    return !d.hasFull && !openPlan && d.ml.some((p) => !p.full);
   }
 
   /** El job "Pasar a Full" terminó: la copia nueva y el SKU -FULL cambian la lista y el detalle. */

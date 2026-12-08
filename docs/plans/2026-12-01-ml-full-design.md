@@ -15,6 +15,11 @@ cuenta **no usa Flex** y despacha con drop_off. Hay tres cosas que tienen que pa
 
 Hay casos en que solo algunas variantes de una publicación van a Full.
 
+> **Actualización 2026-12-07: las fichas de User Products van por "opción de venta", no por copia.**
+> Ver la sección [Opción de venta](#opción-de-venta-fichas-de-user-products-2026-12-07). Lo que sigue
+> (copia + `-FULL` + reserva) sigue valiendo para publicaciones clásicas con variaciones y para ítems
+> simples sin User Product.
+
 ## Lo que dice la API de ML (investigado 2026-12-01)
 
 | Tema | Hallazgo | Confianza |
@@ -243,9 +248,62 @@ precio_full = ceil50((valor_final + fija_full + impuestos + extra_full [+ envío
    vista.
 6. Historial y Ventas con el lado Full.
 
+## Opción de venta: fichas de User Products (2026-12-07)
+
+### Qué pasó
+
+Con Agenda Aura (ficha UP con código universal) el asistente creó la copia con `POST /items` y ML la
+colgó del **mismo User Product** que la original. En ese modelo el SKU (atributo `SELLER_SKU`) y el stock
+son del User Product: renombrar la original a `-FULL` renombró la copia, y TN quedó sin par. Calendario
+Carpita (sin código universal) quedó en dos User Products distintos y por eso había funcionado. No es un
+error de ML: es su modelo. Su soporte recomienda exactamente esto, "agregar una opción de venta" al
+producto, una con Full y otra con envío propio.
+
+### Cómo funciona
+
+- **Un User Product, dos opciones de venta** (ítems). Comparten título, atributos, SKU, fotos y stock;
+  cada una tiene su precio, tipo de publicación y envío. El SKU **no cambia**.
+- **Asistente** (`isOptionMode`): `option:<sku>` → `POST /user-products/{id}/items` con solo lo de la
+  opción (precio, categoría, moneda, modo de compra, tipo de publicación, envío, garantía; el resto se
+  hereda y ML rechaza que se mande). Es idempotente con `GET /users/{id}/items/search?user_product_id=`.
+  Después `plan:<sku>` guarda las unidades a mandar en `ml_full_plans` y `price:<itemId>` le pone el
+  precio Full a la original. La original es la que se manda a Full desde el panel de ML.
+- **Stock antes del retiro**: uno solo, el que carga la usuaria (lo que va a Full + lo que se queda).
+  Las dos opciones venden de ahí con envío propio.
+- **"Mandé unidades a Full"**: vista previa con el stock de hoy en ML y TN y en cuánto queda; recién con
+  la confirmación se resta en los dos (Cola ML + TN). Si el stock cambió entre la vista previa y la
+  confirmación, 409 y se vuelve a mirar.
+- **Stock con Full activo** (`GET /user-products/{id}/stock`): ubicaciones `meli_facility` (Full, lo maneja
+  ML) y `selling_address` (lo propio, editable con `x-version`). Lo propio es lo que se sincroniza con TN.
+  Cada venta descuenta del stock de su logística.
+- **Ventas**: la opción Full se reconoce por la logística del ítem (`markFullOptions`); una venta suya se
+  clasifica por el **envío** (`fulfillment` = no toca TN; otro = descuenta TN).
+- **Activación**: ML todavía no manda el webhook `stock_locations` ("próximamente"), así que cada 10 min
+  se mira el stock de los User Products con un envío abierto. Al aparecer `meli_facility` el envío pasa a
+  `active` y se avisa para revisar el stock propio. El hub nunca descuenta solo.
+
+### Lo que dice la doc de ML (MCP de developers, 2026-12-07)
+
+| Tema | Hallazgo |
+|---|---|
+| `selling_address` | "Depósito de origen del vendedor que representa las logísticas que no son fulfillment tales como: crossdocking, xd_drop_off y flex". Editable por API en MLA ("Stock distribuido"). |
+| Requisito de Flex | "Convivencia Full/Flex" dice que la cuenta debe tener Flex encendido para el PUT. Contradice lo anterior: sin confirmar. El hub, ante un 400, prueba `PUT /items` sobre la opción normal. |
+| Errores del PUT | 400 "fulfillment only", 400 "without inventory id" / "full inbound first" (todavía no hay Full), 400 sin `x-version`, 409 versión vieja, 400 "single warehouse" (multi-origen: hay que usar `seller_warehouse`, que el hub no maneja y avisa). |
+| Sin multi-origen ni Full | `PUT /items` con `available_quantity` sincroniza todas las opciones del User Product. |
+| Rate limit | 100 RPM en `/user-products/{id}/stock`: solo se consulta para User Products con opción Full. |
+
+### Publicaciones cerradas
+
+Una publicación finalizada (`status: closed`) se saca de la foto en `storeSnapshot`: no vende, así que no
+es par de TN, ni Full, ni SKU repetido. Las copias de Aura cerradas a mano seguían como "Full · no
+sincroniza".
+
 ## Para confirmar con datos reales
 
 - La forma de `inventory_id` y de `logistic_type` en el ítem real después del 11/12.
 - Que ML acepte el cambio de SKU de la original antes del envío. Se espera que sí, porque todavía es
   una publi normal.
 - Qué pasa con las variaciones no enviadas de una publi clásica.
+- **Opción de venta (después del 11/12):** si `PUT selling_address` anda sin Flex (si no, se usa el
+  `PUT /items`), qué `available_quantity` devuelve cada opción con Full activo, y si ML descuenta solo lo
+  recibido del stock propio (el hub avisa con `needsConfirm` para revisarlo).

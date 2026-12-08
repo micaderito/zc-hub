@@ -77,3 +77,7 @@ li.bad .fr-effect { color: var(--err); }
   .fr-move .zc-btn { min-width: 44px; min-height: 40px; }
   .fr-move input { min-height: 40px; }
 }
+
+// Envío a Full por opción de venta (zc-full-plans, comparte estos estilos)
+.fr-row-actions { grid-column: 1 / -1; justify-content: flex-end; &:empty { display: none; } }
+.fr-num.fr-units { align-items: flex-end; }

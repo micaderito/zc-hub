@@ -659,6 +659,30 @@ export async function initDb() {
       );
     `);
     await p.query(`CREATE INDEX IF NOT EXISTS idx_deposito_movements_item ON deposito_movements (item_id, created_at DESC);`);
+    // Envíos Full por "opción de venta" (lib/mlFull.js): cuántas unidades de un SKU se van a mandar
+    // al depósito de ML. El stock se carga entero en la publicación (lo de Full + lo propio) y se
+    // descuenta lo mandado cuando la usuaria confirma "Mandé unidades a Full". Un plan abierto
+    // (planned/sent) por SKU.
+    await p.query(`
+      CREATE TABLE IF NOT EXISTS ml_full_plans (
+        id SERIAL PRIMARY KEY,
+        group_key VARCHAR(128),
+        sku VARCHAR(255) NOT NULL,
+        up_id VARCHAR(64),
+        full_item_id VARCHAR(64),
+        normal_item_id VARCHAR(64),
+        units INTEGER NOT NULL DEFAULT 0 CHECK (units >= 0),
+        status VARCHAR(16) NOT NULL DEFAULT 'planned' CHECK (status IN ('planned', 'sent', 'active', 'cancelled')),
+        sent_units INTEGER,
+        sent_at TIMESTAMPTZ,
+        active_at TIMESTAMPTZ,
+        needs_confirm BOOLEAN NOT NULL DEFAULT FALSE,
+        actor VARCHAR(128),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await p.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_ml_full_plans_open ON ml_full_plans (sku) WHERE status IN ('planned', 'sent');`);
     // Precarga los dos insumos de embalaje que ya se guardan en Marañón. Solo si la tabla está
     // vacía: así una fila borrada a mano (ya no se compra ese insumo) no resucita en cada reinicio.
     const depositoCount = await p.query(`SELECT COUNT(*)::int AS n FROM deposito_stock`);
@@ -5141,4 +5165,114 @@ export async function getRecentSalesBySku(skus, days = 30) {
     console.error('getRecentSalesBySku:', e.message);
   }
   return out;
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Envíos Full por opción de venta (`ml_full_plans`). Ver lib/mlFull.js y services/mlFullPlans.js.
+// ─────────────────────────────────────────────────────────────────────────────
+
+function mapFullPlan(r) {
+  if (!r) return null;
+  const iso = (d) => (d ? new Date(d).toISOString() : null);
+  return {
+    id: r.id,
+    groupKey: r.group_key,
+    sku: r.sku,
+    upId: r.up_id,
+    fullItemId: r.full_item_id,
+    normalItemId: r.normal_item_id,
+    units: r.units,
+    status: r.status,
+    sentUnits: r.sent_units,
+    sentAt: iso(r.sent_at),
+    activeAt: iso(r.active_at),
+    needsConfirm: !!r.needs_confirm,
+    actor: r.actor,
+    createdAt: iso(r.created_at),
+    updatedAt: iso(r.updated_at),
+  };
+}
+
+/**
+ * Crea o actualiza el plan abierto del SKU (idempotente: reintentar el asistente no duplica).
+ * Un plan ya `sent` solo actualiza los ids; las unidades de uno enviado no se cambian acá.
+ */
+export async function upsertFullPlan({ groupKey, sku, upId, fullItemId, normalItemId, units, actor = null }) {
+  const p = getPool();
+  if (!p) throw new Error('Sin base de datos');
+  const r = await p.query(
+    `INSERT INTO ml_full_plans (group_key, sku, up_id, full_item_id, normal_item_id, units, actor)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (sku) WHERE status IN ('planned', 'sent') DO UPDATE SET
+       group_key = EXCLUDED.group_key,
+       up_id = COALESCE(EXCLUDED.up_id, ml_full_plans.up_id),
+       full_item_id = COALESCE(EXCLUDED.full_item_id, ml_full_plans.full_item_id),
+       normal_item_id = COALESCE(EXCLUDED.normal_item_id, ml_full_plans.normal_item_id),
+       units = CASE WHEN ml_full_plans.status = 'planned' THEN EXCLUDED.units ELSE ml_full_plans.units END,
+       updated_at = NOW()
+     RETURNING *`,
+    [groupKey ?? null, sku, upId ?? null, fullItemId ?? null, normalItemId ?? null, Math.max(0, Math.floor(Number(units) || 0)), actor]
+  );
+  return mapFullPlan(r.rows[0]);
+}
+
+/** Planes de Full. `open` = solo planned/sent (más los activos de los últimos `recentActiveDays`); `skus` filtra. */
+export async function listFullPlans({ open = false, skus = null, recentActiveDays = 0 } = {}) {
+  const p = getPool();
+  if (!p) return [];
+  const where = [];
+  const params = [];
+  if (open && recentActiveDays > 0) {
+    params.push(String(recentActiveDays));
+    where.push(`(status IN ('planned', 'sent') OR (status = 'active' AND active_at > NOW() - ($${params.length} || ' days')::interval))`);
+  } else if (open) {
+    where.push(`status IN ('planned', 'sent')`);
+  }
+  if (Array.isArray(skus)) {
+    if (!skus.length) return [];
+    params.push(skus);
+    where.push(`sku = ANY($${params.length})`);
+  }
+  const r = await p.query(
+    `SELECT * FROM ml_full_plans ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, id DESC`,
+    params
+  );
+  return r.rows.map(mapFullPlan);
+}
+
+export async function getFullPlan(id) {
+  const p = getPool();
+  if (!p) return null;
+  const r = await p.query(`SELECT * FROM ml_full_plans WHERE id = $1`, [id]);
+  return mapFullPlan(r.rows[0]);
+}
+
+const FULL_PLAN_FIELDS = {
+  units: 'units', status: 'status', sentUnits: 'sent_units', sentAt: 'sent_at', activeAt: 'active_at',
+  needsConfirm: 'needs_confirm', fullItemId: 'full_item_id', normalItemId: 'normal_item_id', upId: 'up_id',
+};
+
+/**
+ * Cambia campos del plan. `onlyStatus` (array) = solo si está en alguno de esos estados (evita
+ * pisar un cambio concurrente). Devuelve el plan actualizado o null si no cambió nada.
+ */
+export async function updateFullPlan(id, fields, { onlyStatus = null } = {}) {
+  const p = getPool();
+  if (!p) throw new Error('Sin base de datos');
+  const sets = [];
+  const params = [id];
+  for (const [k, col] of Object.entries(FULL_PLAN_FIELDS)) {
+    if (!(k in fields)) continue;
+    params.push(fields[k]);
+    sets.push(`${col} = $${params.length}`);
+  }
+  if (!sets.length) return getFullPlan(id);
+  let where = 'id = $1';
+  if (onlyStatus?.length) {
+    params.push(onlyStatus);
+    where += ` AND status = ANY($${params.length})`;
+  }
+  const r = await p.query(`UPDATE ml_full_plans SET ${sets.join(', ')}, updated_at = NOW() WHERE ${where} RETURNING *`, params);
+  return mapFullPlan(r.rows[0]);
 }

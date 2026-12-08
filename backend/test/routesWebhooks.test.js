@@ -119,6 +119,7 @@ before(async () => {
   });
   mock.module('../src/services/syncService.js', {
     exports: {
+      isFullOptionSale: async () => null,
       onMercadoLibreOrderPaid: async () => syncServiceState.onMlPaidResults,
       onMercadoLibreOrderCancelled: async (...args) => {
         syncServiceState.onMlCancelledCalls.push(args);

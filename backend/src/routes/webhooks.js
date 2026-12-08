@@ -285,7 +285,7 @@ async function processMlOrderPayload(order, orderId, attempt = 0) {
 
     // Espejo: TN se iguala al stock que tiene ML, no se le suma la cantidad a ciegas. Necesitamos
     // los dos números antes de tocar nada; si ML no contesta, se reintenta igual que el envío.
-    const mirror = await planMlCancellationMirror(items, accessToken);
+    const mirror = await planMlCancellationMirror(items, accessToken, order);
     if (!mirror.ok && attempt < SHIPMENT_LOOKUP_MAX_ATTEMPTS) {
       enqueuePendingMlOrder(effectiveOrderId, Date.now(), attempt + 1);
       console.log(

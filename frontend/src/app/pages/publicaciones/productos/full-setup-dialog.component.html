@@ -4,7 +4,7 @@
       <h2 id="fs-title"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Pasar a Full</h2>
       <p>{{ productName() }}</p>
       <ol class="fs-steps" aria-label="Pasos">
-        <li [class.on]="step() === 'choose'">1 · Variantes y reserva</li>
+        <li [class.on]="step() === 'choose'">1 · Variantes y {{ optionMode() ? 'unidades' : 'reserva' }}</li>
         <li [class.on]="step() === 'price'">2 · Precio Full</li>
         <li [class.on]="step() === 'review'">3 · Revisar</li>
         <li [class.on]="step() === 'progress'">4 · Progreso</li>
@@ -27,12 +27,23 @@
             </select>
           </label>
         }
-        <p class="fs-hint">
-          La publicación que elegís (la que tiene las ventas y el posicionamiento) es la que va a Full y pasa a SKU <code>-FULL</code>.
-          Se crea una copia con el SKU de siempre que sigue sincronizada con Tienda Nube.
-          @if (wholeItem() && rows().length > 1) { Las variantes que no mandes quedan en la copia y la original las tiene en 0. }
-        </p>
-        <p class="fs-hint"><b>Reserva:</b> las unidades que hasta el retiro vende solo la publi Full. El resto lo comparten la copia y TN.</p>
+        @if (optionMode()) {
+          <p class="fs-hint">
+            Como recomienda Mercado Libre, se le agrega a este producto <b>otra opción de venta</b> con envío propio: las dos comparten el SKU y el stock.
+            La publicación de siempre (la que tiene las ventas y el posicionamiento) es la que mandás a Full desde ML. El SKU no cambia.
+          </p>
+          <p class="fs-hint">
+            <b>Unidades a mandar:</b> cargá en la publicación todo tu stock (lo que mandás + lo que te queda). Cuando despaches, tocá
+            <b>Mandé unidades a Full</b> y el hub resta lo que mandaste en ML y en Tienda Nube, después de mostrarte los números.
+          </p>
+        } @else {
+          <p class="fs-hint">
+            La publicación que elegís (la que tiene las ventas y el posicionamiento) es la que va a Full y pasa a SKU <code>-FULL</code>.
+            Se crea una copia con el SKU de siempre que sigue sincronizada con Tienda Nube.
+            @if (wholeItem() && rows().length > 1) { Las variantes que no mandes quedan en la copia y la original las tiene en 0. }
+          </p>
+          <p class="fs-hint"><b>Reserva:</b> las unidades que hasta el retiro vende solo la publi Full. El resto lo comparten la copia y TN.</p>
+        }
 
         <ul class="fs-rows">
           @for (r of rows(); track r.key) {
@@ -48,28 +59,36 @@
                 @if (r.v.blocked) {
                   <span class="fs-blocked">{{ r.v.blocked }}</span>
                 } @else {
-                  <code>{{ r.v.sku }}</code>@if (r.full) { <span class="fs-arrow">→</span> <code>{{ r.v.fullSku }}</code> }
+                  <code>{{ r.v.sku }}</code>@if (r.full && !optionMode()) { <span class="fs-arrow">→</span> <code>{{ r.v.fullSku }}</code> }
                 }
               </div>
               <div class="fs-num" data-label="Stock hoy"><small>Stock hoy</small><b>{{ r.v.stock }}</b></div>
               @if (r.full) {
-                <div class="fs-num fs-reserve" data-label="Reserva Full">
-                  <small>Reserva Full</small>
+                <div class="fs-num fs-reserve" [attr.data-label]="optionMode() ? 'A mandar' : 'Reserva Full'">
+                  <small>{{ optionMode() ? 'A mandar' : 'Reserva Full' }}</small>
                   <span class="fs-stepper">
-                    <button type="button" (click)="setReserve(r.key, r.reserve - 1, r.v.stock)" [disabled]="r.reserve <= 0" aria-label="Uno menos">−</button>
-                    <input type="number" inputmode="numeric" min="0" [max]="r.v.stock" [value]="r.reserve"
-                           (change)="setReserve(r.key, $any($event.target).value, r.v.stock)" aria-label="Reserva para la publi Full" />
-                    <button type="button" (click)="setReserve(r.key, r.reserve + 1, r.v.stock)" [disabled]="r.reserve >= r.v.stock" aria-label="Uno más">+</button>
+                    <button type="button" (click)="setReserve(r.key, r.reserve - 1, maxFor(r.v.stock))" [disabled]="r.reserve <= 0" aria-label="Uno menos">−</button>
+                    <input type="number" inputmode="numeric" min="0" [attr.max]="optionMode() ? null : r.v.stock" [value]="r.reserve"
+                           (change)="setReserve(r.key, $any($event.target).value, maxFor(r.v.stock))"
+                           [attr.aria-label]="optionMode() ? 'Unidades a mandar a Full' : 'Reserva para la publi Full'" />
+                    <button type="button" (click)="setReserve(r.key, r.reserve + 1, maxFor(r.v.stock))" [disabled]="!optionMode() && r.reserve >= r.v.stock" aria-label="Uno más">+</button>
                   </span>
                 </div>
               } @else {
-                <div class="fs-num"><small>Reserva Full</small><b class="muted">—</b></div>
+                <div class="fs-num"><small>{{ optionMode() ? 'A mandar' : 'Reserva Full' }}</small><b class="muted">—</b></div>
               }
-              <div class="fs-num"><small>Copia + TN</small><b>{{ r.copy }}</b></div>
+              @if (optionMode()) {
+                <div class="fs-num"><small>Te queda</small><b [class.muted]="r.copy < 0">{{ r.copy < 0 ? '—' : r.copy }}</b></div>
+              } @else {
+                <div class="fs-num"><small>Copia + TN</small><b>{{ r.copy }}</b></div>
+              }
               @if (r.full) { <p class="fs-why">{{ r.v.why }} Sugerido: {{ r.v.suggestedReserve }}.</p> }
             </li>
           }
         </ul>
+        @if (overStock()) {
+          <p class="fs-warn"><i class="ti ti-alert-triangle" aria-hidden="true"></i> Mandás más de lo que tenés cargado hoy en la publicación. Acordate de cargar todo tu stock antes de confirmar el envío.</p>
+        }
       } @else if (step() === 'price') {
         <p class="fs-hint">
           En Full pagás lo mismo que hoy (comisión, cargo fijo, envío gratis desde el umbral) <b>más</b> el depósito y la colecta.
@@ -88,7 +107,7 @@
             <li class="fs-quote">
               <div class="fs-qhead">
                 <b>{{ variantLabel(r.v) }}</b>
-                <code>{{ r.v.fullSku }}</code>
+                <code>{{ optionMode() ? r.v.sku : r.v.fullSku }}</code>
               </div>
               <div class="fs-qinputs">
                 <label class="fs-field">
@@ -150,6 +169,20 @@
           </div>
         }
       } @else if (step() === 'review') {
+        @if (optionMode()) {
+        <ul class="fs-plan">
+          <li><i class="ti ti-copy" aria-hidden="true"></i><div><b>Agregar la opción de venta con envío propio</b>
+            <span>Al mismo producto de ML, con el precio de hoy. Comparte SKU, fotos, características y stock con la original, y sigue sincronizada con Tienda Nube.</span></div></li>
+          <li><i class="ti ti-packages" aria-hidden="true"></i><div><b>Anotar lo que mandás</b>
+            <span>@for (r of chosen(); track r.key) { {{ variantLabel(r.v) }}: {{ r.reserve }} u.{{ $last ? '' : ' — ' }} } El stock no se toca hasta que confirmes el envío.</span></div></li>
+          @if (applyPrice() && priceItems().length) {
+            <li><i class="ti ti-currency-dollar" aria-hidden="true"></i><div><b>Precio de la publicación original (la de Full)</b>
+              <span>@for (it of priceItems(); track it.itemId) { {{ money(it.current) }} → {{ money(prices()[it.itemId]) }}{{ $last ? '' : ' — ' }} }</span></div></li>
+          }
+          <li><i class="ti ti-shield-check" aria-hidden="true"></i><div><b>Después</b>
+            <span>Armá el envío a Full en el panel de ML eligiendo la publicación original. Cuando despaches, tocá "Mandé unidades a Full" en este producto. Cada venta descuenta del stock de su envío: las que salen de Full no tocan Tienda Nube.</span></div></li>
+        </ul>
+        } @else {
         <ul class="fs-plan">
           <li><i class="ti ti-copy" aria-hidden="true"></i><div><b>Crear la publicación normal</b>
             <span>Copia de la original (fotos, descripción, características, envío) con los SKU de siempre. Sigue sincronizada con Tienda Nube.</span></div></li>
@@ -164,10 +197,11 @@
           <li><i class="ti ti-shield-check" aria-hidden="true"></i><div><b>Desde ahora</b>
             <span>Las ventas de la publi Full no tocan Tienda Nube y siguen apareciendo en Para despachar hasta que ML se lleve la mercadería. El envío a Full lo armás desde el panel de ML.</span></div></li>
         </ul>
+        }
       } @else {
         <p class="fs-msg-top">
           @if (!jobDone()) { Haciendo los cambios en Mercado Libre y Tienda Nube… podés cerrar: sigue en el servidor. }
-          @else if (jobStatus() === 'done') { <span class="ok"><i class="ti ti-circle-check"></i> Listo. Ahora armá el envío a Full desde el panel de Mercado Libre.</span> }
+          @else if (jobStatus() === 'done') { <span class="ok"><i class="ti ti-circle-check"></i> Listo. Ahora armá el envío a Full desde el panel de Mercado Libre@if (optionMode()) { con la publicación original }.</span> }
           @else { <span class="err"><i class="ti ti-alert-triangle"></i> Algunos pasos fallaron ({{ unitsOk() }} de {{ units().length }} hechos). Podés reintentar desde Publicaciones → Historial: no duplica lo hecho.</span> }
         </p>
         <ul class="fs-prog">

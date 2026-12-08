@@ -585,6 +585,19 @@ test('refreshMlItemInSnapshot: si una fila existente pasa a catalog_listing: tru
   assert.equal(result.onlyML.length, 0);
 });
 
+test('refreshMlItemInSnapshot: una publicación finalizada en ML (closed) sale del snapshot', async () => {
+  // Incidente 2026-12-07: las copias de Agenda Aura cerradas en ML seguían como publi Full.
+  dbState.hasDb = true;
+  dbState.snapshot = snapshotWithMlVariations();
+  mlState.getItemImpl = (id) => (id === 'MLA1'
+    ? { id: 'MLA1', title: 'X', status: 'closed', catalog_listing: false, seller_sku: 'SOLO-FULL', price: 999, available_quantity: 7 }
+    : null);
+  await conflictsService.refreshMlItemInSnapshot('tok', 'MLA1');
+  const result = await conflictsService.getAnalysis();
+  assert.equal(result.onlyML.length, 0);
+  assert.equal((result.fullML || []).length, 0);
+});
+
 // ─── Historial de los dos canales: el diff del refresh registra lo que hizo la plataforma ────
 
 /** Ítem MLA1 con sus dos variaciones (10 y 11), con el stock que se le pase. */

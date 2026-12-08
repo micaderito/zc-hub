@@ -48,9 +48,69 @@ export function mlItemIsFulfillment(item, variation = null) {
   return String(item.shipping?.logistic_type || '').toLowerCase() === 'fulfillment';
 }
 
-/** Fila de la foto del catálogo que pertenece a una publi Full: la del SKU `-FULL`. */
+/**
+ * Fila de la foto del catálogo que pertenece a una publi Full: la del SKU `-FULL` (modelo viejo:
+ * copia aparte) o la opción de venta Full de un User Product con varias opciones (`fullOption`,
+ * modelo actual; ver `markFullOptions`).
+ */
 export function isFullRow(row) {
-  return !!row && isFullSku(row.sku);
+  return !!row && (isFullSku(row.sku) || row.fullOption === true);
+}
+
+/** true si la fila es la opción de venta Full de un User Product compartido (no una `-FULL`). */
+export function isFullOptionRow(row) {
+  return !!row && row.fullOption === true && !isFullSku(row.sku);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Modelo "opción de venta" (2026-12-07). Es lo que recomienda ML: el MISMO User Product con dos
+// opciones de venta (ítems), una con Full y otra con envío propio. Comparten SKU y atributos; el
+// stock va por ubicación: `meli_facility` (Full, lo maneja ML) y `selling_address` (el depósito de
+// la vendedora, editable). Cada venta descuenta del stock de su logística.
+// Doc: developers.mercadolibre.com.ar/es_ar/stock-distribuido y es_ar/convivencia-full-y-flex.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Cantidad de una ubicación de stock (`selling_address`, `meli_facility`) o null si no está. */
+export function locationQty(locations, type) {
+  const l = (locations || []).find((x) => x?.type === type);
+  return l ? Math.max(0, Number(l.quantity) || 0) : null;
+}
+
+/** true si el User Product ya tiene stock en Full (la mercadería llegó al depósito de ML). */
+export function hasFullStockLocation(locations) {
+  return (locations || []).some((x) => x?.type === 'meli_facility');
+}
+
+/**
+ * Marca (en el lugar) las filas de ML que son la opción Full de un User Product con varias opciones
+ * de venta: `row.fullOption = true`. Devuelve el Set de esos User Products.
+ *
+ * Cuál es la Full: la que ML tiene con logística `fulfillment`. Si ninguna la tiene todavía (envío
+ * armado, mercadería sin recibir), la que tiene la marca de inventario de ML (`full`) cuando NO la
+ * tienen todas: el `inventory_id` es del User Product y ML podría ponérselo a las dos opciones, y
+ * marcarlas a todas dejaría al producto sin ninguna opción sincronizada con TN.
+ */
+export function markFullOptions(mlRows) {
+  const byUp = new Map();
+  for (const r of mlRows || []) {
+    if (!r?.upId) continue;
+    if (!byUp.has(r.upId)) byUp.set(r.upId, []);
+    byUp.get(r.upId).push(r);
+  }
+  const fullUps = new Set();
+  for (const r of mlRows || []) if (r && r.fullOption) delete r.fullOption;
+  for (const [up, rows] of byUp) {
+    if (new Set(rows.map((r) => r.itemId)).size < 2) continue;
+    let chosen = rows.filter((r) => r.fulfillment === true);
+    if (!chosen.length) {
+      const marked = rows.filter((r) => r.full === true);
+      if (marked.length && marked.length < rows.length) chosen = marked;
+    }
+    if (chosen.length === rows.length) chosen = [];
+    for (const r of chosen) r.fullOption = true;
+    if (chosen.length) fullUps.add(up);
+  }
+  return fullUps;
 }
 
 /** SKU de un ítem de ML (o de la variación indicada): `seller_sku` o el atributo `SELLER_SKU`. */

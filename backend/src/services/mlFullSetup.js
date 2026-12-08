@@ -42,7 +42,9 @@ export function fullReserves(group) {
   const rows = group?.rows || [];
   const out = [];
   for (const r of rows) {
-    if (!r.full || !r.ml) continue;
+    // La opción de venta Full de un User Product no tiene reserva: su stock lo maneja ML (ver
+    // services/mlFullPlans.js para lo que se manda).
+    if (!r.full || !r.ml || r.ml.fullOption) continue;
     const sku = fullBaseSku(r.ml.sku);
     const pair = rows.find((x) => !x.full && x.sku === sku);
     out.push({
@@ -257,12 +259,23 @@ export function buildFullSetupPayload(group, plan, request) {
   const pub = plan.publications.find((p) => p.id === request?.publicationId);
   if (!pub) throw Object.assign(new Error('Esa publicación no es de este producto o ya es Full.'), { status: 400 });
   const wanted = new Map((request.variants || []).map((v) => [variantKey(v), v]));
+  const optionMode = isOptionMode(pub);
   const variants = [];
   for (const v of pub.variants) {
     const req = wanted.get(variantKey(v));
     const goesFull = pub.variants.length === 1 ? true : !!req?.full;
     if (goesFull && v.blocked) {
       throw Object.assign(new Error(`${v.name || v.sku || 'Una variante'}: ${v.blocked.toLowerCase()}, no se puede pasar a Full.`), { status: 400 });
+    }
+    if (optionMode) {
+      // Opción de venta: no hay reserva aparte. Se anotan las unidades a mandar; el stock sigue
+      // entero en la publicación hasta "Mandé unidades a Full".
+      const units = goesFull ? Math.floor(Number(req?.units ?? req?.reserve ?? v.suggestedReserve)) : 0;
+      if (!Number.isFinite(units) || units < 0) {
+        throw Object.assign(new Error(`${v.name || v.sku}: las unidades a mandar tienen que ser 0 o más.`), { status: 400 });
+      }
+      variants.push({ ...v, full: goesFull, units });
+      continue;
     }
     const reserve = goesFull ? Math.floor(Number(req?.reserve ?? v.suggestedReserve)) : 0;
     if (!Number.isFinite(reserve) || reserve < 0 || reserve > v.stock) {
@@ -271,7 +284,7 @@ export function buildFullSetupPayload(group, plan, request) {
     variants.push({ ...v, full: goesFull, reserve, copyStock: v.stock - reserve });
   }
   if (!variants.some((v) => v.full)) throw Object.assign(new Error('Elegí al menos una variante para mandar a Full.'), { status: 400 });
-  const touched = pub.format === 'up' ? variants.filter((v) => v.full) : variants.filter((v) => v.sku);
+  const touched = pub.format === 'up' || optionMode ? variants.filter((v) => v.full) : variants.filter((v) => v.sku);
   const tn = {};
   for (const r of group.rows || []) if (r.sku && r.tn) tn[r.sku] = { productId: r.tn.productId, variantId: r.tn.variantId };
   // Precio de la publi Full (opcional, del paso "Precio Full"): uno por ítem de ML. En una clásica
@@ -286,6 +299,7 @@ export function buildFullSetupPayload(group, plan, request) {
   }
   return {
     kind: 'full',
+    mode: optionMode ? 'option' : 'copy',
     groupKey: group.key,
     publicationId: pub.id,
     title: pub.title,
@@ -297,8 +311,28 @@ export function buildFullSetupPayload(group, plan, request) {
   };
 }
 
-/** Claves de las unidades del job, en orden: copiar → renombrar → repartir stock → precio Full. */
+/**
+ * Modelo "opción de venta" (ver lib/mlFull.js): una ficha de User Products no se copia ni se renombra.
+ * Se le agrega una opción de venta más al MISMO producto (comparten SKU y stock). La publicación
+ * original —la que posiciona— es la que se manda a Full desde ML; la nueva sigue con envío propio.
+ * Una clásica con variaciones o un ítem suelto (sin User Product) sigue con copia + `-FULL`.
+ */
+export function isOptionMode(pub) {
+  return pub?.format === 'up';
+}
+
+/**
+ * Claves de las unidades del job, en orden. Opción de venta: agregar la opción → anotar lo que se
+ * manda → precio Full. Copia: copiar → renombrar → repartir stock → precio Full.
+ */
 export function fullSetupUnits(payload) {
+  if (payload.mode === 'option') {
+    return [
+      ...payload.variants.map((v) => `option:${v.sku}`),
+      ...payload.variants.map((v) => `plan:${v.sku}`),
+      ...(payload.prices || []).map((p) => `price:${p.itemId}`),
+    ];
+  }
   return [
     ...payload.variants.map((v) => `copy:${v.sku}`),
     ...payload.variants.filter((v) => v.full).map((v) => `rename:${v.sku}`),
@@ -387,6 +421,43 @@ export function buildCopyBody(item, variation, { sku, stock, readOnly = new Set(
   return body;
 }
 
+/**
+ * `user_product_id` que comparten la original (o su variación) y la copia, o `null` si son
+ * productos distintos o ML no informa el dato. Lee la copia en vivo (no de la caché de ítems).
+ */
+async function sharedUserProduct(deps, token, original, variationId, copyId) {
+  const variation = variationId && original?.variations?.length
+    ? original.variations.find((x) => String(x.id) === String(variationId)) ?? null
+    : null;
+  const originalUp = variation?.user_product_id || original?.user_product_id || null;
+  if (!originalUp) return null;
+  const copy = await deps.ml.getItem(token, copyId).catch(() => null);
+  const copyUp = copy?.user_product_id || null;
+  return copyUp && copyUp === originalUp ? copyUp : null;
+}
+
+/**
+ * Body de `POST /user-products/{id}/items` para la opción de venta nueva: solo lo que es de cada
+ * opción (precio, tipo de publicación, envío, garantía). El título, los atributos (SKU incluido), las
+ * fotos y el stock son del User Product: ML los hereda y rechaza que se manden.
+ */
+export function buildOptionBody(item) {
+  const body = {
+    price: item.price,
+    category_id: item.category_id,
+    currency_id: item.currency_id || 'ARS',
+    buying_mode: item.buying_mode || 'buy_it_now',
+    listing_type_id: item.listing_type_id,
+  };
+  const ship = item.shipping || {};
+  body.shipping = { mode: ship.mode || 'me2', free_shipping: !!ship.free_shipping, local_pick_up: !!ship.local_pick_up };
+  const terms = (item.sale_terms || [])
+    .filter((t) => t?.id && (t.value_id || t.value_name))
+    .map((t) => (t.value_id ? { id: t.id, value_id: t.value_id } : { id: t.id, value_name: t.value_name }));
+  if (terms.length) body.sale_terms = terms;
+  return body;
+}
+
 const ML_TASK_MAX_ATTEMPTS = 5; // mismo tope que claimNextMlTask
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -429,10 +500,26 @@ export async function runFullSetup(payload, ctx, deps) {
     return items.get(id);
   };
   const bySku = new Map(payload.variants.map((v) => [v.sku, v]));
+  // Opción de venta ya creada (reintento) en el User Product: otro ítem que no sea una original, que
+  // siga vendiendo (no `closed`, p. ej. las copias de Aura cerradas a mano) y que no sea de Full.
+  // `null` = no hay; tira si ML no contestó (no se crea una opción a ciegas: podría duplicarla).
+  const existingOption = async (upId) => {
+    const found = await deps.ml.findItemIdsByUserProduct(token, deps.sellerId, upId).catch(() => null);
+    if (!found) throw new Error(`No se pudieron leer las opciones de venta del producto ${upId} en Mercado Libre.`);
+    for (const id of found) {
+      if (originals.has(id)) continue;
+      const it = await deps.ml.getItem(token, id).catch(() => null);
+      if (!it || it.status === 'closed') continue;
+      if (String(it.shipping?.logistic_type || '').toLowerCase() === 'fulfillment') continue;
+      return id;
+    }
+    return null;
+  };
   const userProducts = await deps.isUserProductSeller(token);
   const readOnlyByCat = new Map();
   const descriptions = new Map();
   const touched = new Set(originals);
+  const optionIds = new Map();
 
   for (const key of keys) {
     if (await ctx.isCancelled?.()) break;
@@ -441,7 +528,37 @@ export async function runFullSetup(payload, ctx, deps) {
     const sku = key.slice(key.indexOf(':') + 1);
     const v = bySku.get(sku);
     try {
-      if (step === 'copy') {
+      if (step === 'option') {
+        // Idempotencia: la opción nueva es otro ítem del mismo User Product que no sea una original.
+        const original = await itemOf(v.itemId);
+        const upId = original.user_product_id;
+        if (!upId) throw new Error(`La publicación ${v.itemId} no tiene User Product en Mercado Libre.`);
+        let id = await existingOption(upId);
+        if (!id) {
+          const created = await deps.ml.addUserProductItem(token, upId, buildOptionBody(original));
+          id = created?.id;
+          if (!id) throw new Error('Mercado Libre no devolvió el id de la opción de venta nueva.');
+          if (!descriptions.has(v.itemId)) descriptions.set(v.itemId, await deps.ml.getItemDescription(token, v.itemId).catch(() => null));
+          const text = descriptions.get(v.itemId);
+          if (text) await deps.ml.setItemDescription(token, id, text).catch((e) => console.warn('[Full] descripción de %s: %s', id, e.message));
+        }
+        touched.add(id);
+        optionIds.set(sku, { upId, normalItemId: id });
+        await ctx.report(key, { status: 'ok', externalId: id, detail: `Opción de venta ${id} en el producto ${upId} (mismo SKU y stock)` });
+      } else if (step === 'plan') {
+        let ids = optionIds.get(sku);
+        if (!ids) {
+          // Reintento con la opción ya creada en una corrida anterior.
+          const original = await itemOf(v.itemId);
+          const upId = original.user_product_id;
+          ids = { upId, normalItemId: await existingOption(upId) };
+        }
+        await deps.upsertFullPlan({
+          groupKey: payload.groupKey, sku, upId: ids.upId, fullItemId: v.itemId, normalItemId: ids.normalItemId,
+          units: v.units, actor: ctx.actor ?? null,
+        });
+        await ctx.report(key, { status: 'ok', externalId: v.itemId, detail: `A mandar a Full: ${v.units} u. El stock queda entero hasta que confirmes el envío.` });
+      } else if (step === 'copy') {
         // Idempotencia: la copia es la publicación con este SKU que NO es una de las originales.
         const found = (await deps.ml.findItemIdsBySellerSku(token, deps.sellerId, sku).catch(() => [])) || [];
         let id = found.find((x) => !originals.has(x)) || null;
@@ -461,6 +578,15 @@ export async function runFullSetup(payload, ctx, deps) {
           if (text) await deps.ml.setItemDescription(token, id, text).catch((e) => console.warn('[Full] descripción de %s: %s', id, e.message));
         }
         touched.add(id);
+        // ML puede colgar la copia del MISMO User Product que la original (misma ficha y mismos
+        // atributos): ahí el SKU y el stock son del User Product, no de cada ítem, así que renombrar
+        // la original a `-FULL` renombra también la copia y comparten el stock (incidente
+        // 2026-12-07, Agenda Aura). Sin dos productos separados no hay publi Full: se frena acá,
+        // antes de renombrar nada.
+        const sameUp = await sharedUserProduct(deps, token, await itemOf(v.itemId), v.variationId, id);
+        if (sameUp) {
+          throw new Error(`Mercado Libre sumó la copia ${id} al mismo producto que la original (${sameUp}): comparten SKU y stock, así que no se pueden separar. No se renombró nada; cerrá la copia ${id} en Mercado Libre.`);
+        }
         await ctx.report(key, { status: 'ok', externalId: id, detail: `Publicación normal ${id} (SKU ${sku})` });
       } else if (step === 'rename') {
         const fullSku = fullSkuOf(sku);
@@ -505,7 +631,7 @@ export async function runFullSetup(payload, ctx, deps) {
           variationId: fullVariant?.variationId || null,
           targetPrice: p.price,
           idempotencyKey: `price_ml:${sku}:${p.price}`,
-          contextJson: JSON.stringify({ sku: fullVariant ? `${fullVariant.sku}-FULL` : null, source: 'manual', productDisplay: 'Precio Full' }),
+          contextJson: JSON.stringify({ sku: fullVariant ? `${fullVariant.sku}-FULL` : null, source: 'manual', productDisplay: payload.mode === 'option' ? 'Precio Full (opción de venta)' : 'Precio Full' }),
         });
         await ctx.report(key, { status: 'ok', externalId: sku, detail: `Precio Full $${p.price.toLocaleString('es-AR')} (Cola ML)` });
       }
@@ -514,6 +640,8 @@ export async function runFullSetup(payload, ctx, deps) {
       await ctx.report(key, { status: 'error', detail: e.message });
       // Sin la copia no se renombra la original: el SKU de siempre se quedaría sin publi normal.
       if (step === 'copy') break;
+      // Sin la opción nueva no hay publi normal que siga vendiendo: no se anota nada.
+      if (step === 'option') break;
     }
   }
   for (const id of touched) await deps.refreshMlItem(id).catch(() => {});

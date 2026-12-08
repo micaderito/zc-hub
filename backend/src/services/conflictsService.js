@@ -25,7 +25,7 @@ import { skuIndex, detectSkuRenames } from './skuRename.js';
 import { rememberStockWrite, consumeStockEcho, mlStockEchoKey, tnStockEchoKey, matchPriceEcho, mlPriceEchoKey, tnPriceEchoKey, __resetStockEchoesForTests } from '../lib/stockEcho.js';
 import * as ml from '../lib/mercadolibre.js';
 import * as tn from '../lib/tiendanube.js';
-import { mlItemIsFulfillment, isFullRow } from '../lib/mlFull.js';
+import { mlItemIsFulfillment, isFullRow, markFullOptions, locationQty, hasFullStockLocation } from '../lib/mlFull.js';
 
 /** Extrae el SKU del vendedor (SELLER_SKU). No usar obj.sku ni GTIN/EAN: ese es el código universal del producto. */
 function getMlSku(obj) {
@@ -83,7 +83,12 @@ function mlPublicationFields(it) {
   if (format === 'up') {
     out.familyName = it.family_name || null;
     out.domainId = it.domain_id || null;
+    // Varias opciones de venta del mismo producto comparten `user_product_id` (modelo "opción de
+    // venta" de Full, ver lib/mlFull.js `markFullOptions`).
+    if (it.user_product_id) out.upId = it.user_product_id;
   }
+  // Logística Full confirmada por ML (no solo la marca de inventario): solo si aplica (egress).
+  if (String(it.shipping?.logistic_type || '').toLowerCase() === 'fulfillment') out.fulfillment = true;
   return out;
 }
 
@@ -261,6 +266,14 @@ async function loadSnapshot() {
  * @param {'parche'|'webhook'|'crawl'} [source] de dónde vino el cambio (solo para sku_renames)
  */
 async function storeSnapshot(data, source = 'parche') {
+  // Una publicación finalizada en ML (`closed`) ya no vende: no es par de TN, ni Full, ni un SKU
+  // repetido. Se saca acá, por donde pasan el crawl, los webhooks y los parches (incidente
+  // 2026-12-07: las copias de Agenda Aura cerradas en ML seguían como "Full · no sincroniza" con su
+  // reserva). Si la vuelven a publicar, ML le da otro id y entra como publicación nueva.
+  if (Array.isArray(data?.mlRows)) data.mlRows = data.mlRows.filter((r) => r?.status !== 'closed');
+  // Opción Full de un User Product con varias opciones de venta (ver lib/mlFull.js): se recalcula
+  // en cada guardado, así la marca siempre corresponde a las filas que hay.
+  markFullOptions(data.mlRows);
   const { renames, skipped } = detectSkuRenames(lastSkuIndex, data);
   lastSkuIndex = skuIndex(data);
   memSnapshot = { at: Date.now(), data };
@@ -296,6 +309,10 @@ let crawlInFlight = null;
 function crawlAndStore() {
   if (crawlInFlight) return crawlInFlight;
   crawlInFlight = fetchRawRows()
+    .then(async (raw) => {
+      await applySharedUpLocations(raw.mlRows).catch((e) => console.warn('[Full] stock por ubicación en el crawl:', e.message));
+      return raw;
+    })
     .then((raw) => withSnapshotLock(async () => {
       const prev = await loadSnapshot();
       const rows = mergeIncompleteCrawl(raw, prev?.data ?? null);
@@ -304,6 +321,42 @@ function crawlAndStore() {
     }))
     .finally(() => { crawlInFlight = null; });
   return crawlInFlight;
+}
+
+/** User Products con más de una opción de venta (ítem) en las filas. */
+function sharedUpIds(mlRows) {
+  const items = new Map();
+  for (const r of mlRows || []) {
+    if (!r?.upId) continue;
+    if (!items.has(r.upId)) items.set(r.upId, new Set());
+    items.get(r.upId).add(r.itemId);
+  }
+  return [...items].filter(([, ids]) => ids.size > 1).map(([up]) => up);
+}
+
+/**
+ * Stock por ubicación de un User Product con opción Full (modelo "opción de venta", lib/mlFull.js).
+ * Cuando ML ya recibió la mercadería (`meli_facility`), el `available_quantity` de cada ítem no dice
+ * cuál es el stock de quién: la opción Full queda con el de Full y las demás con el del depósito de
+ * la vendedora (`selling_address`), que es el que se sincroniza con TN. Antes de eso no cambia nada
+ * (las opciones comparten un solo stock). Solo le pega a ML por los User Products con varias opciones.
+ * Muta `rows`.
+ */
+export async function applySharedUpLocations(rows, onlyUp = null, deps = {}) {
+  const ups = onlyUp ? [onlyUp] : sharedUpIds(rows);
+  if (!ups.length) return;
+  const token = deps.token ?? await getMlToken();
+  if (!token) return;
+  const getStock = deps.getUserProductStock ?? ml.getUserProductStock;
+  for (const up of ups) {
+    const stock = await getStock(token, up).catch(() => null);
+    if (!stock || !hasFullStockLocation(stock.locations)) continue;
+    const own = locationQty(stock.locations, 'selling_address') ?? 0;
+    const full = locationQty(stock.locations, 'meli_facility') ?? 0;
+    const upRows = rows.filter((r) => r.upId === up);
+    markFullOptions(upRows);
+    for (const r of upRows) r.stock = r.fullOption ? full : own;
+  }
 }
 
 /**
@@ -728,7 +781,7 @@ export async function readMlSnapshotRow(itemId, variationId) {
     for (const r of snap.data.mlRows) {
       if (r.itemId !== itemId) continue;
       if (variationId != null && variationId !== '' && !sameVar(r.variationId, variationId)) continue;
-      found = { stock: r.stock ?? null, price: r.price ?? null, sku: r.sku ?? null, ...(r.full === true ? { full: true } : {}) };
+      found = { stock: r.stock ?? null, price: r.price ?? null, sku: r.sku ?? null, ...(r.full === true ? { full: true } : {}), ...(r.upId ? { upId: r.upId } : {}) };
       break;
     }
   });
@@ -1032,6 +1085,17 @@ export async function refreshMlItemInSnapshot(accessToken, itemId) {
   // metía igual y aparecían como duplicado del producto ya mapeado por SKU.
   const isCatalogListing = item && item.catalog_listing === true;
   const newRows = item && item.id && !isCatalogListing ? flattenMlItems([item]) : [];
+  // Opción de venta de un User Product con varias (Full + envío propio): el stock de cada opción
+  // sale de las ubicaciones del User Product, no del `available_quantity` del ítem.
+  const upId = newRows[0]?.upId;
+  if (upId) {
+    const snap = await loadSnapshot().catch(() => null);
+    const others = (snap?.data?.mlRows || []).filter((r) => r.upId === upId && r.itemId !== itemId);
+    if (others.length) {
+      const all = [...others.map((r) => ({ ...r })), ...newRows];
+      await applySharedUpLocations(all, upId, { token: accessToken }).catch((e) => console.warn('[Full] stock por ubicación de %s: %s', upId, e.message));
+    }
+  }
   let changes = [];
   let priceChanges = [];
   await patchSnapshot((data) => {

@@ -7,7 +7,8 @@ import { getCatalogRows, refreshAnalysis, patchTnSku } from '../services/conflic
 import { persistSkuToChannels } from '../services/syncService.js';
 import { buildHubProducts, queryHubProducts, linkCandidates } from '../services/hubProductsService.js';
 import crypto from 'crypto';
-import { listActivePublicationEdits, getRecentSalesBySku, createPublishJob, enqueueMlTask } from '../db.js';
+import { listActivePublicationEdits, getRecentSalesBySku, createPublishJob, enqueueMlTask, listFullPlans, updateFullPlan } from '../db.js';
+import { plansForGroup, previewFullSent, applyFullSent } from '../services/mlFullPlans.js';
 import { planFullSetup, buildFullSetupPayload, fullReserves, planFullMove, planFullSent, planFullSplit, applyFullWrites } from '../services/mlFullSetup.js';
 
 export const hubProductsRoutes = Router();
@@ -56,11 +57,16 @@ hubProductsRoutes.get('/full-reserves', async (req, res) => {
   try {
     const catalog = await getCatalogRows();
     const out = [];
+    const plans = await listFullPlans({ open: true, recentActiveDays: 30 }).catch(() => []);
+    const planSkus = new Set(plans.map((p) => p.sku));
+    const outPlans = [];
     for (const g of buildHubProducts(catalog)) {
-      if (!g.hasFull) continue;
-      for (const r of fullReserves(g)) out.push({ ...r, key: g.key, productName: g.name });
+      if (g.hasFull) for (const r of fullReserves(g)) out.push({ ...r, key: g.key, productName: g.name });
+      if (planSkus.size && g.rows.some((r) => planSkus.has(r.sku))) {
+        for (const p of plansForGroup(g, plans)) outPlans.push({ ...p, key: g.key, productName: g.name });
+      }
     }
-    res.json({ reserves: out });
+    res.json({ reserves: out, plans: outPlans });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -73,7 +79,8 @@ hubProductsRoutes.get('/:key', async (req, res) => {
     const group = buildHubProducts(catalog).find((g) => g.key === req.params.key);
     if (!group) return res.status(404).json({ error: 'No encontramos ese producto. Puede que haya cambiado al vincular una variante: volvé a la lista.' });
     const edit = (await listActivePublicationEdits())[group.key] || null;
-    res.json({ ...group, edit, fullReserves: fullReserves(group) });
+    const plans = await listFullPlans({ open: true, recentActiveDays: 30, skus: group.rows.map((r) => r.sku).filter(Boolean) }).catch(() => []);
+    res.json({ ...group, edit, fullReserves: fullReserves(group), fullPlans: plansForGroup(group, plans) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -296,6 +303,94 @@ hubProductsRoutes.post('/:key/full/split', async (req, res) => {
     }
     const results = await runFullWrites(plan.writes);
     res.json({ ok: results.every((r) => r.ok), summary: plan.summary, results });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Envíos Full por opción de venta (services/mlFullPlans.js)
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function groupPlans(group) {
+  const skus = group.rows.map((r) => r.sku).filter(Boolean);
+  return plansForGroup(group, await listFullPlans({ open: true, recentActiveDays: 30, skus }));
+}
+
+const planOf = (plans, id) => plans.find((p) => Number(p.id) === Number(id)) || null;
+
+/** Cambia las unidades a mandar de un plan todavía no enviado. Body `{ units }`. */
+hubProductsRoutes.put('/:key/full-plans/:id', async (req, res) => {
+  try {
+    const group = await groupOr404(req, res);
+    if (!group) return;
+    const plan = planOf(await groupPlans(group), req.params.id);
+    if (!plan) return res.status(404).json({ error: 'Ese envío a Full no es de este producto.' });
+    const units = Math.floor(Number(req.body?.units));
+    if (!Number.isFinite(units) || units < 0) return res.status(400).json({ error: 'Las unidades tienen que ser 0 o más.' });
+    const updated = await updateFullPlan(plan.id, { units }, { onlyStatus: ['planned'] });
+    if (!updated) return res.status(409).json({ error: 'El envío ya se registró: no se pueden cambiar las unidades.' });
+    res.json({ plan: updated });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/**
+ * Vista previa de "Mandé unidades a Full": el stock propio de hoy y en cuánto queda. No escribe nada.
+ * Body `{ sent: [{ planId, units }] }`.
+ */
+hubProductsRoutes.post('/:key/full-plans/sent/preview', async (req, res) => {
+  try {
+    const group = await groupOr404(req, res);
+    if (!group) return;
+    res.json(previewFullSent(group, await groupPlans(group), req.body?.sent));
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
+/**
+ * Confirma "Mandé unidades a Full": resta lo mandado del stock propio en ML y en TN. Body
+ * `{ sent: [{ planId, units }], expected: [{ planId, mlBefore }] }` (`expected` = lo que se vio en la
+ * vista previa: si cambió, 409 y no se escribe nada).
+ */
+hubProductsRoutes.post('/:key/full-plans/sent', async (req, res) => {
+  try {
+    const group = await groupOr404(req, res);
+    if (!group) return;
+    const preview = previewFullSent(group, await groupPlans(group), req.body?.sent);
+    const { setTnStockManual } = await import('../services/tnManualWrites.js');
+    const results = await applyFullSent(preview, req.body?.expected, { enqueueMlTask, setTnStockManual, updateFullPlan });
+    res.json({ ok: results.every((r) => r.ml.queued && (!r.tn || r.tn.ok)), results });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
+/** Cancela un envío a Full (planeado o enviado). No toca stock. */
+hubProductsRoutes.post('/:key/full-plans/:id/cancel', async (req, res) => {
+  try {
+    const group = await groupOr404(req, res);
+    if (!group) return;
+    const plan = planOf(await groupPlans(group), req.params.id);
+    if (!plan) return res.status(404).json({ error: 'Ese envío a Full no es de este producto.' });
+    const updated = await updateFullPlan(plan.id, { status: 'cancelled', needsConfirm: false }, { onlyStatus: ['planned', 'sent'] });
+    if (!updated) return res.status(409).json({ error: 'Ese envío ya está activo en Full: no se puede cancelar desde acá.' });
+    res.json({ plan: updated });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/** "Ya lo revisé": saca el aviso de un plan (`needsConfirm`). */
+hubProductsRoutes.post('/:key/full-plans/:id/ack', async (req, res) => {
+  try {
+    const group = await groupOr404(req, res);
+    if (!group) return;
+    const plan = planOf(await groupPlans(group), req.params.id);
+    if (!plan) return res.status(404).json({ error: 'Ese envío a Full no es de este producto.' });
+    res.json({ plan: await updateFullPlan(plan.id, { needsConfirm: false }) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

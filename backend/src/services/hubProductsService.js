@@ -60,6 +60,21 @@ function mlFormat(row) {
 }
 
 /**
+ * Cuántas publicaciones de ML distintas tienen cada SKU (sin las Full). Las opciones de venta de un
+ * mismo User Product cuentan una vez: comparten SKU y stock por diseño de ML, no es un SKU repetido
+ * (pasa entre que el asistente agrega la opción Full y ML la marca como tal).
+ */
+function countMlBySku(mlRows) {
+  const ids = new Map();
+  for (const r of mlRows) {
+    if (!r.sku || isFullRow(r)) continue;
+    if (!ids.has(r.sku)) ids.set(r.sku, new Set());
+    ids.get(r.sku).add(r.upId ? `up:${r.upId}` : `${r.itemId}:${r.variationId ?? ''}`);
+  }
+  return new Map([...ids].map(([sku, set]) => [sku, set.size]));
+}
+
+/**
  * Arma las filas de variantes de un grupo: una por SKU, con la punta de ML y la de TN. Un SKU que
  * se repite dentro del mismo canal genera filas extra marcadas `duplicate` (no se puede saber cuál
  * es el par de cuál). Las filas sin SKU van sueltas.
@@ -72,17 +87,27 @@ function buildVariantRows(mlRows, tnRows, globalMlCountBySku = null) {
     if (!tnBySku.has(r.sku)) tnBySku.set(r.sku, []);
     tnBySku.get(r.sku).push(r);
   }
-  const mlCountBySku = new Map();
-  for (const r of mlRows) if (r.sku && !isFullRow(r)) mlCountBySku.set(r.sku, (mlCountBySku.get(r.sku) || 0) + 1);
+  const mlCountBySku = countMlBySku(mlRows);
   // Un SKU repetido en otra publicación de ML (que va en su propio grupo) también es duplicado.
   if (globalMlCountBySku) for (const [sku, n] of globalMlCountBySku) mlCountBySku.set(sku, n);
   const usedTn = new Set();
+  const seenUpSku = new Set();
 
   for (const r of mlRows) {
     // Publi Full: stock propio, sin par en TN a propósito (ver lib/mlFull.js).
     if (isFullRow(r)) {
       out.push({ sku: r.sku || null, ml: r, tn: null, duplicate: false, full: true });
       continue;
+    }
+    // Otra opción de venta del mismo User Product que ML todavía no marcó como Full: comparte SKU y
+    // stock con la primera, así que el par de TN es de las dos. Va aparte, sin pedir vínculo.
+    if (r.upId && r.sku) {
+      const k = `${r.upId}|${r.sku}`;
+      if (seenUpSku.has(k)) {
+        out.push({ sku: r.sku, ml: r, tn: null, duplicate: false, sameUpOption: true });
+        continue;
+      }
+      seenUpSku.add(k);
     }
     if (!r.sku) {
       out.push({ sku: null, ml: r, tn: null, duplicate: false });
@@ -104,7 +129,7 @@ function buildVariantRows(mlRows, tnRows, globalMlCountBySku = null) {
 
 function groupStatus(mlPubs, tnPubs, allRows) {
   // Las filas Full no cuentan para "sin par" ni "stock distinto": no se sincronizan con nadie.
-  const rows = allRows.filter((r) => !r.full);
+  const rows = allRows.filter((r) => !r.full && !r.sameUpOption);
   if (!rows.length && allRows.length) return 'full';
   // un SKU repetido en otra publicación de ML se avisa aunque esta no tenga nada en TN
   if (!tnPubs.length) return rows.some((r) => r.duplicate) ? 'duplicate' : 'only_ml';
@@ -167,11 +192,10 @@ export function buildHubProducts({ mlRows = [], tnRows = [] } = {}) {
 
   // SKU → publicaciones de ML que lo tienen (la menor primero, para que el reparto sea estable).
   const unitsBySku = new Map();
-  const mlCountBySku = new Map();
+  const mlCountBySku = countMlBySku(mlRows);
   for (const r of mlRows) {
     // Una publi Full no es la "casa" de ninguna variante de TN (no se sincroniza con TN).
     if (!r.sku || isFullRow(r)) continue;
-    mlCountBySku.set(r.sku, (mlCountBySku.get(r.sku) || 0) + 1);
     if (!unitsBySku.has(r.sku)) unitsBySku.set(r.sku, new Set());
     unitsBySku.get(r.sku).add(unitOf(r));
   }
