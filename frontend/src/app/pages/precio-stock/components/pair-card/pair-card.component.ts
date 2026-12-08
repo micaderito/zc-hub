@@ -68,6 +68,50 @@ export class PairCardComponent {
   /** Fotos del zoom: la de ML y la de TN. Con las flechas se pasa de un canal al otro. */
   readonly photos = computed(() => [this.pair().ml.thumbnail, this.pair().tn.thumbnail]);
 
+  /** Título del producto (con la variante): el de la publicación de ML. */
+  readonly title = computed(() => mlLabel(this.pair().ml));
+
+  /** Nombre de la publicación de TN, solo si no es el mismo que el título (sin mayúsculas ni acentos). */
+  readonly tnTitle = computed(() => {
+    const tn = tnLabel(this.pair().tn);
+    return norm(tn) === norm(this.title()) ? null : tn;
+  });
+
+  /** Precio corto para la cabecera plegada ("$ 36.000"). */
+  money(v: number | null | undefined): string {
+    return v ? '$ ' + Math.round(Number(v)).toLocaleString('es-AR') : '—';
+  }
+
+  /** Se tocó algún precio respecto del publicado: recién ahí aparece "Actualizar precios". */
+  get pricesDirty(): boolean {
+    const p = this.prices();
+    return this.priceChanged(p.priceML, this.pair().ml.price) || this.priceChanged(p.priceTN, this.pair().tn.price);
+  }
+
+  get dirtyLabel(): string {
+    const p = this.prices();
+    const ml = this.priceChanged(p.priceML, this.pair().ml.price);
+    const tn = this.priceChanged(p.priceTN, this.pair().tn.price);
+    return ml && tn ? 'Cambiaste el precio de ML y de TN' : ml ? 'Cambiaste el precio de ML' : 'Cambiaste el precio de TN';
+  }
+
+  /** Vuelve los precios a los publicados. */
+  discardPrices(): void {
+    const p = this.prices();
+    p.priceML = this.pair().ml.price ?? 0;
+    p.priceTN = this.pair().tn.price ?? 0;
+  }
+
+  /** +/− del "Dejar los dos en". */
+  stepStock(delta: number): void {
+    const p = this.prices();
+    p.syncStock = Math.max(0, Math.floor(Number(p.syncStock) || 0) + delta);
+  }
+
+  private priceChanged(value: number, published: number | null | undefined): boolean {
+    return Number(value) > 0 && Number(value) !== Number(published ?? 0);
+  }
+
   /** El título ya trae la variante (`mlLabel`); abajo va el SKU. */
   get photoSubtitle(): string | null {
     const sku = this.alertSku;
@@ -94,4 +138,8 @@ export class PairCardComponent {
       ? { label: 'Mismo stock', icon: 'ti-check', variant: 'ok' }
       : { label: 'Stock distinto', icon: 'ti-alert-triangle', variant: 'warn' };
   }
+}
+
+function norm(s: string): string {
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 }

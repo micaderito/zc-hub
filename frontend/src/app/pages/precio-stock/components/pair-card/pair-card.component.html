@@ -1,47 +1,61 @@
-<div class="pair-card" [class.pair-pending]="isPending()" [class.pair-collapsed]="isCollapsed()" [class.pair-selected]="selected()">
-  <!-- Cabecera: SKU + badge de estado + toggle -->
-  <div class="pair-header" (click)="toggleCollapse.emit()" role="button" [attr.aria-expanded]="!isCollapsed()" style="cursor:pointer">
-    <div class="pair-sku">
-      @if (selectable()) {
-        <input type="checkbox" class="pair-check" [checked]="selected()" (click)="$event.stopPropagation()"
-               (change)="selectToggle.emit()" aria-label="Seleccionar producto" />
-      }
-      <span class="label-sm">SKU</span>
-      <code>{{ pair().sku || pair().ml.sku || pair().tn.sku || '—' }}</code>
-      @if (packName()) {
-        <span class="pack-chip" title="Pertenece al pack {{ packName() }}">
-          <i class="ti ti-box" aria-hidden="true"></i><span class="pack-chip-name">{{ packName() }}</span>
-        </span>
-      }
-      @if (depositoStock() > 0) {
-        <span class="pack-chip deposito-chip" title="{{ depositoStock() }} u. en el depósito Marañón">
-          <i class="ti ti-building-warehouse" aria-hidden="true"></i><span class="pack-chip-name">{{ depositoStock() }} en depósito</span>
-        </span>
-      }
-      @if (fullStock() != null) {
-        <!-- Publi Full con reserva propia: click abre "Repartir stock con Full". -->
-        <button type="button" class="pack-chip full-chip" [disabled]="session.isReadOnly()"
-                (click)="$event.stopPropagation(); editFull.emit()"
-                title="Publi Full: {{ fullStock() }} u. propias (no sincroniza). Click para repartir el stock.">
-          <i class="ti ti-truck" aria-hidden="true"></i><span class="pack-chip-name">Full {{ fullStock() }}</span>
+<div class="pair-card" [class.pair-pending]="isPending()" [class.pair-collapsed]="isCollapsed()" [class.pair-selected]="selected()"
+     [class.pair-desync]="stockBadge.variant === 'warn'">
+  <!-- Cabecera: el producto una sola vez (foto, título, SKU, chips) + estado. Click = colapsar. -->
+  <div class="pair-header" (click)="toggleCollapse.emit()" role="button" [attr.aria-expanded]="!isCollapsed()">
+    @if (selectable()) {
+      <input type="checkbox" class="pair-check" [checked]="selected()" (click)="$event.stopPropagation()"
+             (change)="selectToggle.emit()" aria-label="Seleccionar producto" />
+    }
+    <!-- stopPropagation: tocar la foto abre el zoom, no colapsa la tarjeta. -->
+    <span class="pair-thumb" (click)="$event.stopPropagation()">
+      <zc-product-thumb [src]="pair().ml.thumbnail || pair().tn.thumbnail" [photos]="photos()" [title]="title()" [subtitle]="photoSubtitle" />
+    </span>
+    <div class="pair-id">
+      <div class="pair-title">{{ title() }}</div>
+      <div class="pair-chips">
+        <code class="pair-sku">{{ alertSku || '—' }}</code>
+        @if (packName()) {
+          <span class="chip chip-brand" title="Pertenece al pack {{ packName() }}">
+            <i class="ti ti-box" aria-hidden="true"></i><span class="chip-name">{{ packName() }}</span>
+          </span>
+        }
+        @if (depositoStock() > 0) {
+          <span class="chip" title="{{ depositoStock() }} u. en el depósito Marañón">
+            <i class="ti ti-building-warehouse" aria-hidden="true"></i><span class="chip-name">{{ depositoStock() }} en depósito</span>
+          </span>
+        }
+        @if (fullStock() != null) {
+          <!-- Publi Full con reserva propia: click abre "Repartir stock con Full". -->
+          <button type="button" class="chip chip-btn chip-brand full-chip" [disabled]="session.isReadOnly()"
+                  (click)="$event.stopPropagation(); editFull.emit()"
+                  title="Publi Full: {{ fullStock() }} u. propias (no sincroniza). Click para repartir el stock.">
+            <i class="ti ti-truck" aria-hidden="true"></i><span class="chip-name">Full {{ fullStock() }}</span>
+          </button>
+        }
+        @if (fullPlan(); as fp) {
+          <!-- Envío a Full por opción de venta: abre el panel (unidades a mandar, "Mandé unidades"). -->
+          <button type="button" class="chip chip-btn chip-brand full-chip" [title]="fp.title"
+                  (click)="$event.stopPropagation(); editFullPlan.emit()">
+            <i class="ti ti-truck" aria-hidden="true"></i><span class="chip-name">{{ fp.label }}</span>
+            @if (fp.editable && !session.isReadOnly()) { <i class="ti ti-pencil" aria-hidden="true"></i> }
+          </button>
+        }
+        <!-- Proveedor (vigente + config de descuento). Click abre el selector; lectura solo lo ve. -->
+        <button type="button" class="chip chip-btn supplier-chip" [class.empty]="!supplierLabel()" [disabled]="session.isReadOnly()"
+                (click)="$event.stopPropagation(); editSupplier.emit()"
+                [title]="supplierLabel() ? 'Proveedor: ' + supplierLabel() : 'Sin proveedor'">
+          <i class="ti ti-building-store" aria-hidden="true"></i><span class="chip-name">{{ supplierLabel() || 'sin proveedor' }}</span>
         </button>
-      }
-      @if (fullPlan(); as fp) {
-        <!-- Envío a Full por opción de venta: abre el panel (unidades a mandar, "Mandé unidades"). -->
-        <button type="button" class="pack-chip full-chip" [title]="fp.title"
-                (click)="$event.stopPropagation(); editFullPlan.emit()">
-          <i class="ti ti-truck" aria-hidden="true"></i><span class="pack-chip-name">{{ fp.label }}</span>
-          @if (fp.editable && !session.isReadOnly()) { <i class="ti ti-pencil" aria-hidden="true"></i> }
-        </button>
-      }
-      <!-- Proveedor (vigente + config de descuento). Click abre el selector; lectura solo lo ve. -->
-      <button type="button" class="supplier-chip" [class.empty]="!supplierLabel()" [disabled]="session.isReadOnly()"
-              (click)="$event.stopPropagation(); editSupplier.emit()"
-              [title]="supplierLabel() ? 'Proveedor: ' + supplierLabel() : 'Sin proveedor'">
-        <i class="ti ti-building-store" aria-hidden="true"></i><span class="pack-chip-name">{{ supplierLabel() || 'sin proveedor' }}</span>
-      </button>
+      </div>
     </div>
     <div class="pair-header-right">
+      @if (isCollapsed()) {
+        <!-- Plegada: lo mínimo para no tener que abrirla. -->
+        <span class="pair-summary num">
+          <span><i class="dot ml" aria-hidden="true"></i>{{ money(prices().priceML) }} · <b>{{ displayStockML() }}</b></span>
+          <span><i class="dot tn" aria-hidden="true"></i>{{ money(prices().priceTN) }} · <b>{{ displayStockTN() }}</b></span>
+        </span>
+      }
       <span class="zc-badge"
             [class.ok]="stockBadge.variant === 'ok'"
             [class.warn]="stockBadge.variant === 'warn'"
@@ -50,12 +64,12 @@
         {{ stockBadge.label }}
       </span>
       <!-- stopPropagation: la cabecera entera colapsa la tarjeta al hacer click. -->
-      <button type="button" class="pair-history-btn" (click)="$event.stopPropagation(); showHistory.emit()"
+      <button type="button" class="icon-btn" (click)="$event.stopPropagation(); showHistory.emit()"
               title="Ver historial de stock y precio" aria-label="Ver historial de stock y precio">
         <i class="ti ti-history" aria-hidden="true"></i>
       </button>
       @if (alertSku) {
-        <a class="pair-history-btn" [class.alert-on]="hasAlert()" routerLink="/alertas" [queryParams]="{ tab: 'reglas', sku: alertSku }"
+        <a class="icon-btn" [class.alert-on]="hasAlert()" routerLink="/alertas" [queryParams]="{ tab: 'reglas', sku: alertSku }"
            (click)="$event.stopPropagation()"
            [title]="hasAlert() ? 'Alerta de stock configurada' : 'Configurar alerta de stock'"
            [attr.aria-label]="hasAlert() ? 'Alerta de stock configurada' : 'Configurar alerta de stock'">
@@ -67,83 +81,71 @@
   </div>
 
   @if (!isCollapsed()) {
-    <!-- Canales -->
-    <div class="channels">
-      <!-- Mercado Libre -->
-      <div class="ch-card ml-card">
-        <div class="ch-header ml-hd">
-          <span class="channel-badge ml-badge" aria-label="Mercado Libre">
-            <span class="dot" aria-hidden="true"></span>ML
+    <!-- ML · TN · stock, lado a lado. El canal se marca con una rayita de su color arriba. -->
+    <div class="pair-body" [class.no-stock-col]="session.isReadOnly()">
+      <div class="col col-ml">
+        <div class="col-h"><i class="dot ml" aria-hidden="true"></i>Mercado Libre</div>
+        <div class="col-row">
+          <label class="k" [for]="'pml-' + alertSku">Precio</label>
+          <span class="input-currency">
+            <input type="text" inputmode="decimal" appCurrencyInput [(ngModel)]="prices().priceML" [readonly]="session.isReadOnly()"
+                   placeholder="0,00" class="input-price" [id]="'pml-' + alertSku" aria-label="Precio Mercado Libre" />
           </span>
-          <span class="ch-name">Mercado Libre</span>
         </div>
-        <div class="ch-body">
-          <div class="product-info">
-            <zc-product-thumb [src]="pair().ml.thumbnail" [photos]="photos()" [title]="mlLabel(pair().ml)" [subtitle]="photoSubtitle" />
-            <span class="product-label">{{ mlLabel(pair().ml) }}</span>
-          </div>
-          <div class="channel-fields">
-            <div class="field-group">
-              <label class="field-label">Precio</label>
-              <span class="input-currency">
-                <input type="text" inputmode="decimal" appCurrencyInput [(ngModel)]="prices().priceML" [readonly]="session.isReadOnly()" placeholder="0,00" class="input-price" aria-label="Precio Mercado Libre" />
-              </span>
-            </div>
-            <div class="field-group">
-              <label class="field-label">Stock</label>
-              <span class="stock-chip" [class.stock-ok]="isStockSynced" [class.stock-warn]="!isStockSynced">
-                {{ displayStockML() }}
-              </span>
-            </div>
-          </div>
+        <div class="col-row">
+          <span class="k">Stock</span>
+          <b class="stock-n num" [class.warn]="!isStockSynced" [class.zero]="displayStockML() === 0">{{ displayStockML() }}</b>
         </div>
         @if (fullPlan(); as fp) {
           <!-- Las dos opciones de venta del mismo producto en ML: la que va a Full y la de envío propio. -->
           <div class="sale-opts" aria-label="Opciones de venta en Mercado Libre">
             @for (o of fp.options; track o.kind) {
-              <div class="sale-opt" [class.is-full]="o.kind === 'full'">
+              <div class="sale-opt" [class.is-full]="o.kind === 'full'" [title]="o.note">
                 <span class="sale-opt-label">
                   <i class="ti" [class.ti-truck]="o.kind === 'full'" [class.ti-building-store]="o.kind === 'normal'" aria-hidden="true"></i>{{ o.label }}
                 </span>
-                <span class="sale-opt-price">
-                  @if (o.price) { <b>{{ o.price }}</b> }
-                  @if (o.nextPrice) { <small class="sale-opt-next" title="Se pone cuando ML recibe la mercadería">→ {{ o.nextPrice }} al activarse Full</small> }
-                </span>
-                <small class="sale-opt-note">{{ o.note }}</small>
+                @if (o.price) { <b class="num">{{ o.price }}</b> }
+                @if (o.nextPrice) {
+                  <small class="sale-opt-next" title="Se pone cuando ML recibe la mercadería">→ {{ o.nextPrice }} al activarse</small>
+                } @else {
+                  <small class="sale-opt-note">{{ o.note }}</small>
+                }
               </div>
             }
           </div>
         }
       </div>
 
-      <!-- Tienda Nube -->
-      <div class="ch-card tn-card">
-        <div class="ch-header tn-hd">
-          <span class="channel-badge tn-badge" aria-label="Tienda Nube">
-            <i class="ti ti-shopping-bag" aria-hidden="true"></i>TN
+      <div class="col col-tn">
+        <div class="col-h">
+          <i class="dot tn" aria-hidden="true"></i>Tienda Nube
+          @if (tnTitle(); as t) { <span class="col-pub" [title]="t">· {{ t }}</span> }
+        </div>
+        <div class="col-row">
+          <label class="k" [for]="'ptn-' + alertSku">Precio</label>
+          <span class="input-currency">
+            <input type="text" inputmode="decimal" appCurrencyInput [(ngModel)]="prices().priceTN" [readonly]="session.isReadOnly()"
+                   placeholder="0,00" class="input-price" [id]="'ptn-' + alertSku" aria-label="Precio Tienda Nube" />
           </span>
-          <span class="ch-name">Tienda Nube</span>
         </div>
-        <div class="ch-body">
-          <div class="product-info">
-            <zc-product-thumb [src]="pair().tn.thumbnail" [photos]="photos()" [title]="tnLabel(pair().tn)" [subtitle]="photoSubtitle" />
-            <span class="product-label">{{ tnLabel(pair().tn) }}</span>
-          </div>
-          <div class="channel-fields">
-            <div class="field-group">
-              <label class="field-label">Precio</label>
-              <span class="input-currency">
-                <input type="text" inputmode="decimal" appCurrencyInput [(ngModel)]="prices().priceTN" [readonly]="session.isReadOnly()" placeholder="0,00" class="input-price" aria-label="Precio Tienda Nube" />
-              </span>
-            </div>
-            <div class="field-group">
-              <label class="field-label">Stock</label>
-              <span class="stock-chip" [class.stock-ok]="isStockSynced" [class.stock-warn]="!isStockSynced">
-                {{ displayStockTN() }}
-              </span>
-            </div>
-          </div>
+        <div class="col-row">
+          <span class="k">Stock</span>
+          <b class="stock-n num" [class.warn]="!isStockSynced" [class.zero]="displayStockTN() === 0">{{ displayStockTN() }}</b>
         </div>
+      </div>
+
+      <div class="col col-stock" *zcCanWrite>
+        <span class="lbl">Dejar los dos en</span>
+        <div class="stepper">
+          <button type="button" (click)="stepStock(-1)" [disabled]="isPending()" aria-label="Uno menos">−</button>
+          <input type="number" min="0" step="1" inputmode="numeric" pattern="[0-9]*" class="input-stock num"
+                 [(ngModel)]="prices().syncStock" aria-label="Nuevo stock para sincronizar" />
+          <button type="button" (click)="stepStock(1)" [disabled]="isPending()" aria-label="Uno más">+</button>
+        </div>
+        <button type="button" class="btn-action btn-sync" [class.primary]="!isStockSynced" (click)="syncStock.emit()" [disabled]="isPending()">
+          <i class="ti ti-refresh" aria-hidden="true"></i>
+          {{ isPending() ? '…' : 'Sincronizar stock' }}
+        </button>
       </div>
     </div>
 
@@ -155,29 +157,16 @@
       </div>
     }
 
-    <!-- Acciones -->
-    <div class="pair-footer" *zcCanWrite>
-      <div class="sync-group">
-        <label class="field-label">Sincronizar stock en ambos</label>
-        <div class="sync-row">
-          <input
-            type="number" min="0" step="1" inputmode="numeric" pattern="[0-9]*"
-            [(ngModel)]="prices().syncStock"
-            placeholder="Nuevo stock"
-            class="input-stock"
-            aria-label="Nuevo stock para sincronizar"
-          />
-          <button type="button" class="btn-action btn-sync" (click)="syncStock.emit()" [disabled]="isPending()">
-            <i class="ti ti-refresh" aria-hidden="true"></i>
-            {{ isPending() ? '…' : 'Sincronizar' }}
-          </button>
-        </div>
+    <!-- Precios: la barra aparece recién cuando se tocó un precio. -->
+    @if (pricesDirty) {
+      <div class="pair-footer" *zcCanWrite>
+        <span class="pair-footer-msg"><i class="ti ti-pencil" aria-hidden="true"></i>{{ dirtyLabel }}</span>
+        <button type="button" class="btn-action btn-ghost" (click)="discardPrices()" [disabled]="isPending()">Descartar</button>
+        <button type="button" class="btn-action btn-prices" (click)="updatePrices.emit()" [disabled]="isPending()">
+          <i class="ti ti-currency-dollar" aria-hidden="true"></i>
+          {{ isPending() ? 'Actualizando…' : 'Actualizar precios' }}
+        </button>
       </div>
-      <button type="button" class="btn-action btn-prices" (click)="updatePrices.emit()" [disabled]="isPending()">
-        <i class="ti ti-currency-dollar" aria-hidden="true"></i>
-        {{ isPending() ? 'Actualizando…' : 'Actualizar precios' }}
-      </button>
-    </div>
+    }
   }
 </div>
-

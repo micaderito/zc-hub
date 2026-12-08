@@ -76,16 +76,16 @@ describe('PairCardComponent', () => {
     setInputs({ pair: { ml: makeMlRow(), tn: makeTnRow(), sku: 'SKU-PAR' } });
 
     const el: HTMLElement = fixture.nativeElement;
-    expect(el.querySelector('.pair-sku code')?.textContent?.trim()).toBe('SKU-PAR');
+    expect(el.querySelector('code.pair-sku')?.textContent?.trim()).toBe('SKU-PAR');
   });
 
   it('muestra el stock del depósito Marañón con el iconito, y nada si no hay', () => {
     setInputs();
     const el: HTMLElement = fixture.nativeElement;
-    expect(el.querySelector('.deposito-chip')).toBeNull();
+    expect(el.querySelector('.ti-building-warehouse')).toBeNull();
     fixture.componentRef.setInput('depositoStock', 7);
     fixture.detectChanges();
-    const chip = el.querySelector('.deposito-chip')!;
+    const chip = el.querySelector('.ti-building-warehouse')!.closest('.chip')!;
     expect(chip.querySelector('.ti-building-warehouse')).not.toBeNull();
     expect(chip.textContent?.trim()).toBe('7 en depósito');
   });
@@ -109,8 +109,8 @@ describe('PairCardComponent', () => {
     const opts = Array.from(el.querySelectorAll('.sale-opt'));
     expect(opts.length).toBe(2);
     expect(opts[0].classList).toContain('is-full');
-    expect(opts[0].textContent).toContain('→ $54.100 al activarse Full');
-    expect(opts[1].textContent).toContain('10 u. compartidas');
+    expect(opts[0].textContent).toContain('→ $54.100 al activarse');
+    expect(opts[1].getAttribute('title')).toContain('10 u. compartidas');
 
     let opened = 0;
     let collapsed = 0;
@@ -126,14 +126,14 @@ describe('PairCardComponent', () => {
     setInputs({ pair: { ml: makeMlRow({ sku: 'SKU-ML' }), tn: makeTnRow({ sku: null }) } });
 
     const el: HTMLElement = fixture.nativeElement;
-    expect(el.querySelector('.pair-sku code')?.textContent?.trim()).toBe('SKU-ML');
+    expect(el.querySelector('code.pair-sku')?.textContent?.trim()).toBe('SKU-ML');
   });
 
   it('debería mostrar "—" cuando ningún lado tiene SKU', () => {
     setInputs({ pair: { ml: makeMlRow({ sku: null }), tn: makeTnRow({ sku: null }) } });
 
     const el: HTMLElement = fixture.nativeElement;
-    expect(el.querySelector('.pair-sku code')?.textContent?.trim()).toBe('—');
+    expect(el.querySelector('code.pair-sku')?.textContent?.trim()).toBe('—');
   });
 
   it('debería mostrar el badge "Mismo stock" cuando displayStockML y displayStockTN coinciden', () => {
@@ -183,36 +183,42 @@ describe('PairCardComponent', () => {
     component.showHistory.subscribe(historySpy);
 
     const el: HTMLElement = fixture.nativeElement;
-    el.querySelector<HTMLButtonElement>('.pair-history-btn')!.click();
+    el.querySelector<HTMLButtonElement>('button[aria-label="Ver historial de stock y precio"]')!.click();
 
     expect(historySpy).toHaveBeenCalled();
     expect(toggleSpy).not.toHaveBeenCalled();
   });
 
-  it('debería mostrar los stocks de cada canal en sus chips', () => {
+  it('debería mostrar el stock de cada canal en su columna, en ámbar si no coinciden', () => {
     setInputs({ displayStockML: 7, displayStockTN: 3 });
 
     const el: HTMLElement = fixture.nativeElement;
-    const chips = el.querySelectorAll('.stock-chip');
-    expect(chips[0].textContent?.trim()).toBe('7');
-    expect(chips[1].textContent?.trim()).toBe('3');
+    const ml = el.querySelector('.col-ml .stock-n')!;
+    const tn = el.querySelector('.col-tn .stock-n')!;
+    expect(ml.textContent?.trim()).toBe('7');
+    expect(tn.textContent?.trim()).toBe('3');
+    expect(ml.classList).toContain('warn');
   });
 
-  it('debería ocultar los canales y el footer cuando isCollapsed es true', () => {
-    setInputs({ isCollapsed: true });
+  it('plegada oculta las columnas y deja en la cabecera el precio y el stock de cada canal', () => {
+    setInputs({ isCollapsed: true, displayStockML: 7, displayStockTN: 3 });
 
     const el: HTMLElement = fixture.nativeElement;
-    expect(el.querySelector('.channels')).toBeNull();
-    expect(el.querySelector('.pair-footer')).toBeNull();
+    expect(el.querySelector('.pair-body')).toBeNull();
     expect(el.querySelector('.pair-card')?.classList.contains('pair-collapsed')).toBeTrue();
+    const summary = el.querySelector('.pair-summary')!.textContent!.replace(/\s+/g, ' ');
+    expect(summary).toContain('$ 5.000 · 7');
+    expect(summary).toContain('$ 5.000 · 3');
   });
 
-  it('debería mostrar los canales y el footer cuando isCollapsed es false', () => {
+  it('abierta muestra las columnas ML · TN · stock y no el resumen', () => {
     setInputs({ isCollapsed: false });
 
     const el: HTMLElement = fixture.nativeElement;
-    expect(el.querySelector('.channels')).not.toBeNull();
-    expect(el.querySelector('.pair-footer')).not.toBeNull();
+    expect(el.querySelector('.col-ml')).not.toBeNull();
+    expect(el.querySelector('.col-tn')).not.toBeNull();
+    expect(el.querySelector('.col-stock')).not.toBeNull();
+    expect(el.querySelector('.pair-summary')).toBeNull();
   });
 
   it('debería emitir toggleCollapse al hacer click en el header', () => {
@@ -226,19 +232,16 @@ describe('PairCardComponent', () => {
     expect(emitted).toBeTrue();
   });
 
-  it('debería mostrar la imagen del producto cuando hay thumbnail y el placeholder cuando no hay', () => {
-    setInputs({ pair: { ml: makeMlRow({ thumbnail: 'https://example.com/ml.jpg' }), tn: makeTnRow({ thumbnail: null }) } });
+  it('muestra una sola foto, la de ML, o la de TN si ML no tiene', () => {
+    setInputs({ pair: { ml: makeMlRow({ thumbnail: null }), tn: makeTnRow({ thumbnail: 'https://tn.example.com/foto.jpg' }) } });
 
     const el: HTMLElement = fixture.nativeElement;
-    const mlCard = el.querySelector('.ch-card.ml-card');
-    const tnCard = el.querySelector('.ch-card.tn-card');
-    expect(mlCard?.querySelector('img.thumb-img')).not.toBeNull();
-    expect(mlCard?.querySelector('.thumb-placeholder')).toBeNull();
-    expect(tnCard?.querySelector('img.thumb-img')).toBeNull();
-    expect(tnCard?.querySelector('.thumb-placeholder')).not.toBeNull();
+    const imgs = el.querySelectorAll('img.thumb-img');
+    expect(imgs.length).toBe(1);
+    expect(imgs[0].getAttribute('src')).toBe('https://tn.example.com/foto.jpg');
   });
 
-  it('debería abrir el zoom de la foto desde ML (en grande) y poder pasar a la de TN', () => {
+  it('tocar la foto abre el zoom en la de ML (en grande), con la de TN al lado, sin plegar la tarjeta', () => {
     setInputs({
       pair: {
         ml: makeMlRow({ thumbnail: 'https://http2.mlstatic.com/D_123-I.jpg' }),
@@ -247,28 +250,23 @@ describe('PairCardComponent', () => {
     });
     const el: HTMLElement = fixture.nativeElement;
     expect(document.querySelector('zc-photo-lightbox')).toBeNull();
+    const collapse = jasmine.createSpy('collapse');
+    component.toggleCollapse.subscribe(collapse);
 
-    (el.querySelector('.ml-card .thumb-wrap') as HTMLElement).click();
+    (el.querySelector('.pair-thumb .thumb-wrap') as HTMLElement).click();
     fixture.detectChanges();
+    expect(collapse).not.toHaveBeenCalled();
 
     const img = document.querySelector('zc-photo-lightbox .lb-stage img') as HTMLImageElement;
     expect(img.getAttribute('src')).toBe('https://http2.mlstatic.com/D_123-O.jpg');
     expect(document.querySelector('zc-photo-lightbox .lb-count')?.textContent).toContain('1 / 2');
   });
 
-  it('debería abrir el zoom en la foto de TN al clickear la miniatura de TN y cerrarlo', () => {
-    setInputs({
-      pair: {
-        ml: makeMlRow({ thumbnail: 'https://http2.mlstatic.com/D_123-I.jpg' }),
-        tn: makeTnRow({ thumbnail: 'https://tn.example.com/foto.jpg' }),
-      },
-    });
-    const el: HTMLElement = fixture.nativeElement;
-    (el.querySelector('.tn-card .thumb-wrap') as HTMLElement).click();
+  it('el zoom se cierra', () => {
+    setInputs({ pair: { ml: makeMlRow({ thumbnail: 'https://http2.mlstatic.com/D_123-I.jpg' }), tn: makeTnRow() } });
+    (fixture.nativeElement.querySelector('.pair-thumb .thumb-wrap') as HTMLElement).click();
     fixture.detectChanges();
-
-    const img = document.querySelector('zc-photo-lightbox .lb-stage img') as HTMLImageElement;
-    expect(img.getAttribute('src')).toBe('https://tn.example.com/foto.jpg');
+    expect(document.querySelector('zc-photo-lightbox')).not.toBeNull();
 
     (document.querySelector('zc-photo-lightbox .lb-icon') as HTMLButtonElement).click();
     fixture.detectChanges();
@@ -280,18 +278,24 @@ describe('PairCardComponent', () => {
     expect(fixture.nativeElement.querySelector('.thumb-wrap')).toBeNull();
   });
 
-  it('debería mostrar el nombre del producto de cada canal usando mlLabel/tnLabel', () => {
+  it('el título es el de ML; el nombre de TN va en su columna solo si es otro', () => {
     setInputs({
       pair: {
         ml: makeMlRow({ variationId: 'V1', variationName: 'Negro' }),
         tn: makeTnRow({ variantName: 'A4' }),
       },
     });
-
     const el: HTMLElement = fixture.nativeElement;
-    const labels = el.querySelectorAll('.product-label');
-    expect(labels[0].textContent).toContain('Cuaderno Rivadavia Tapa Dura (Negro)');
-    expect(labels[1].textContent).toContain('Cuaderno Rivadavia Tapa Dura (A4)');
+    expect(el.querySelector('.pair-title')?.textContent).toContain('Cuaderno Rivadavia Tapa Dura (Negro)');
+    expect(el.querySelector('.col-tn .col-pub')?.textContent).toContain('Cuaderno Rivadavia Tapa Dura (A4)');
+
+    setInputs({
+      pair: {
+        ml: makeMlRow({ variationId: 'V1', variationName: 'Negro' }),
+        tn: makeTnRow({ productName: 'cuaderno rivadavia tapa dura', variantName: 'negro' }),
+      },
+    });
+    expect(el.querySelector('.col-tn .col-pub')).toBeNull();
   });
 
   it('no debería mostrar el mensaje de error de sincronización cuando syncError es null', () => {
@@ -318,8 +322,24 @@ describe('PairCardComponent', () => {
     expect(emitted).toBeTrue();
   });
 
+  it('"Actualizar precios" aparece recién al tocar un precio, y Descartar lo vuelve al publicado', () => {
+    const prices: PairPrices = { priceML: 5000, priceTN: 5000, syncStock: 10 };
+    setInputs({ prices });
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelector('.btn-prices')).toBeNull();
+
+    prices.priceTN = 5500;
+    fixture.detectChanges();
+    expect(el.querySelector('.pair-footer-msg')?.textContent).toContain('Cambiaste el precio de TN');
+
+    (el.querySelector('.pair-footer .btn-ghost') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(prices.priceTN).toBe(5000);
+    expect(el.querySelector('.btn-prices')).toBeNull();
+  });
+
   it('debería emitir updatePrices al hacer click en "Actualizar precios"', () => {
-    setInputs({ isPending: false });
+    setInputs({ isPending: false, prices: { priceML: 6000, priceTN: 5000, syncStock: 10 } });
 
     let emitted = false;
     component.updatePrices.subscribe(() => (emitted = true));
@@ -330,7 +350,7 @@ describe('PairCardComponent', () => {
   });
 
   it('debería deshabilitar los botones de acción y cambiar sus textos cuando isPending es true', () => {
-    setInputs({ isPending: true });
+    setInputs({ isPending: true, prices: { priceML: 6000, priceTN: 5000, syncStock: 10 } });
 
     const el: HTMLElement = fixture.nativeElement;
     const syncBtn = el.querySelector('.btn-sync') as HTMLButtonElement;
@@ -343,7 +363,7 @@ describe('PairCardComponent', () => {
   });
 
   it('debería habilitar los botones de acción con sus textos normales cuando isPending es false', () => {
-    setInputs({ isPending: false });
+    setInputs({ isPending: false, prices: { priceML: 6000, priceTN: 5000, syncStock: 10 } });
 
     const el: HTMLElement = fixture.nativeElement;
     const syncBtn = el.querySelector('.btn-sync') as HTMLButtonElement;
@@ -378,6 +398,18 @@ describe('PairCardComponent', () => {
     fixture.detectChanges();
 
     expect(prices.syncStock).toBe(25);
+  });
+
+  it('el +/− cambia el número a sincronizar sin bajar de 0', () => {
+    const prices: PairPrices = { priceML: 5000, priceTN: 5000, syncStock: 1 };
+    setInputs({ prices });
+    const el: HTMLElement = fixture.nativeElement;
+    (el.querySelector('button[aria-label="Uno más"]') as HTMLButtonElement).click();
+    expect(prices.syncStock).toBe(2);
+    (el.querySelector('button[aria-label="Uno menos"]') as HTMLButtonElement).click();
+    (el.querySelector('button[aria-label="Uno menos"]') as HTMLButtonElement).click();
+    (el.querySelector('button[aria-label="Uno menos"]') as HTMLButtonElement).click();
+    expect(prices.syncStock).toBe(0);
   });
 
   it('muestra el proveedor en un chip y emite editSupplier al tocarlo (sin colapsar la tarjeta)', () => {
