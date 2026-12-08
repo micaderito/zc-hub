@@ -32,6 +32,8 @@ export class FullSplitDialogComponent implements OnInit {
   readonly productName = input<string | null>(null);
   /** Se guardó: el texto es el aviso para mostrar arriba. */
   readonly done = output<string>();
+  /** Lo que se guardó, por variante (valores absolutos): para mostrarlo mientras ML lo aplica. */
+  readonly applied = output<{ sku: string; full: number; shared: number }[]>();
   readonly closed = output<void>();
 
   readonly mode = signal<FullSplitMode>('split');
@@ -120,6 +122,7 @@ export class FullSplitDialogComponent implements OnInit {
     try {
       const variants = this.rows().filter((x) => x.changed).map((x) => ({ sku: x.r.sku, full: x.full, shared: x.shared }));
       await this.hub.splitFull(this.productKey(), variants);
+      this.applied.emit(variants);
       const one = variants.length === 1 ? this.rows().find((x) => x.r.sku === variants[0].sku) : null;
       this.done.emit(one
         ? `Listo: ${this.label(one.r)} queda con ${one.full} en la publi Full y ${one.shared} en la normal y Tienda Nube.`
