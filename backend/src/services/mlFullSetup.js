@@ -450,7 +450,8 @@ export function buildOptionBody(item) {
     listing_type_id: item.listing_type_id,
   };
   const ship = item.shipping || {};
-  body.shipping = { mode: ship.mode || 'me2', free_shipping: !!ship.free_shipping, local_pick_up: !!ship.local_pick_up };
+  // Sin `local_pick_up`: `POST /user-products/{id}/items` lo rechaza ("invalid fields [local_pick_up]", Aura 2026-12-07).
+  body.shipping = { mode: ship.mode || 'me2', free_shipping: !!ship.free_shipping };
   const terms = (item.sale_terms || [])
     .filter((t) => t?.id && (t.value_id || t.value_name))
     .map((t) => (t.value_id ? { id: t.id, value_id: t.value_id } : { id: t.id, value_name: t.value_name }));

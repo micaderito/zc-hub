@@ -386,7 +386,7 @@ test('buildOptionBody: solo lo de cada opción (sin título, atributos, fotos ni
   });
   assert.deepEqual(Object.keys(body).sort(), ['buying_mode', 'category_id', 'currency_id', 'listing_type_id', 'price', 'sale_terms', 'shipping']);
   assert.deepEqual(body.sale_terms, [{ id: 'WARRANTY_TYPE', value_id: '1' }, { id: 'WARRANTY_TIME', value_name: '30 días' }]);
-  assert.deepEqual(body.shipping, { mode: 'me2', free_shipping: true, local_pick_up: false });
+  assert.deepEqual(body.shipping, { mode: 'me2', free_shipping: true }, 'sin local_pick_up: ML lo rechaza en una opción de venta');
 });
 
 test('runFullSetup (opción de venta): agrega la opción al mismo producto, anota las unidades y no renombra ni toca stock', async () => {
