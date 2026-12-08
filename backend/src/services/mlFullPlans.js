@@ -38,6 +38,11 @@ export function plansForGroup(group, plans) {
       own: row?.ml ? Number(row.ml.stock) || 0 : null,
       tn: row?.tn ? Number(row.tn.stock) || 0 : null,
       fullStock: fullRow ? Number(fullRow.ml.stock) || 0 : null,
+      // Detalle de cada opción de venta: precio de hoy en ML (el Full, el guardado del plan, se pone
+      // recién al activarse Full).
+      fullItemPrice: fullRow ? Number(fullRow.ml.price) || null : null,
+      normalItemId: p.normalItemId || row?.ml?.itemId || null,
+      normalPrice: row?.ml ? Number(row.ml.price) || null : null,
     };
   });
 }
@@ -117,11 +122,32 @@ export async function applyFullSent(preview, expected, deps) {
   return results;
 }
 
+/** Pone el precio Full guardado en el plan en la opción Full (una vez). */
+async function applyPlanFullPrice(plan, deps) {
+  if (!(plan.fullPrice > 0) || plan.priceAppliedAt || !plan.fullItemId || !deps.enqueueMlTask) return;
+  try {
+    await deps.enqueueMlTask({
+      kind: 'price_ml',
+      itemId: plan.fullItemId,
+      variationId: null,
+      targetPrice: plan.fullPrice,
+      idempotencyKey: `price_ml:${plan.fullItemId}:${plan.fullPrice}`,
+      contextJson: JSON.stringify({ sku: `${plan.sku}-FULL`, source: 'manual', productDisplay: 'Precio Full (al activarse Full)' }),
+    });
+    await deps.updateFullPlan(plan.id, { priceAppliedAt: new Date().toISOString() });
+    console.log('[Full] %s: precio Full $%s encolado en %s.', plan.sku, plan.fullPrice, plan.fullItemId);
+  } catch (e) {
+    console.warn('[Full] %s: no se pudo encolar el precio Full: %s', plan.sku, e.message);
+  }
+}
+
 /**
  * Revisa los planes abiertos contra el stock del User Product en ML. Con `meli_facility` (la
  * mercadería ya está en Full): `sent` → `active`; `planned` → `needsConfirm` (se avisa, no se toca
  * stock). Devuelve los User Products que cambiaron, para refrescar sus ítems en la foto.
- * `deps` = `{ token, listFullPlans, updateFullPlan, getUserProductStock }`.
+ * Si el plan trae precio Full (`fullPrice`, del asistente) se aplica a la opción Full al activarse,
+ * por la Cola ML (queda en el historial de precios). `deps.enqueueMlTask` es opcional.
+ * `deps` = `{ token, listFullPlans, updateFullPlan, getUserProductStock, enqueueMlTask? }`.
  */
 export async function checkFullActivations(deps) {
   const plans = await deps.listFullPlans({ open: true });
@@ -140,10 +166,12 @@ export async function checkFullActivations(deps) {
       // doc). Se avisa para que la usuaria mire el número y lo corrija si quedó de menos.
       await deps.updateFullPlan(plan.id, { status: 'active', activeAt: new Date().toISOString(), needsConfirm: true }, { onlyStatus: ['sent'] });
       console.log('[Full] %s: Full activo (%s u. en el depósito de ML).', plan.sku, inFull);
+      await applyPlanFullPrice(plan, deps);
       changed.add(plan.upId);
     } else if (plan.status === 'planned' && !plan.needsConfirm) {
       await deps.updateFullPlan(plan.id, { needsConfirm: true }, { onlyStatus: ['planned'] });
       console.log('[Full] %s: ML ya tiene %s u. en Full y el envío no se registró en el hub: falta confirmar.', plan.sku, inFull);
+      await applyPlanFullPrice(plan, deps);
       changed.add(plan.upId);
     }
   }

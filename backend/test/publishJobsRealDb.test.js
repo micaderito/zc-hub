@@ -597,12 +597,15 @@ test(
     assert.equal(await db.initDb(), true);
     const sku = `t-fullplan-${Date.now()}`;
     try {
-      const a = await db.upsertFullPlan({ groupKey: 'ml:T', sku, upId: 'MLAU-T', fullItemId: 'MLA-F', normalItemId: null, units: 4 });
+      const a = await db.upsertFullPlan({ groupKey: 'ml:T', sku, upId: 'MLAU-T', fullItemId: 'MLA-F', normalItemId: null, units: 4, fullPrice: 54100 });
       assert.equal(a.status, 'planned');
+      assert.equal(a.fullPrice, 54100);
       // Reintentar el asistente: mismo plan abierto, unidades nuevas, no pisa un id ya conocido con null.
       const b = await db.upsertFullPlan({ groupKey: 'ml:T', sku, upId: null, fullItemId: null, normalItemId: 'MLA-N', units: 6 });
       assert.equal(b.id, a.id);
       assert.deepEqual([b.units, b.upId, b.fullItemId, b.normalItemId], [6, 'MLAU-T', 'MLA-F', 'MLA-N']);
+      assert.equal(b.fullPrice, 54100, 'sin precio nuevo conserva el guardado');
+      assert.ok((await db.updateFullPlan(a.id, { priceAppliedAt: new Date().toISOString() })).priceAppliedAt);
 
       assert.equal(await db.updateFullPlan(a.id, { units: 9 }, { onlyStatus: ['sent'] }), null, 'onlyStatus no toca otro estado');
       const sent = await db.updateFullPlan(a.id, { status: 'sent', sentUnits: 6, sentAt: new Date().toISOString() }, { onlyStatus: ['planned'] });

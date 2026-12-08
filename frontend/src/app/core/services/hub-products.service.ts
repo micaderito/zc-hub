@@ -152,6 +152,20 @@ export interface HubFullPlan {
   tn: number | null;
   /** Stock en el depósito de ML (solo con Full activo). */
   fullStock: number | null;
+  /** Precio Full guardado por el asistente: se pone en la opción Full recién al activarse Full. */
+  fullPrice?: number | null;
+  priceAppliedAt?: string | null;
+  /** Precio de hoy en ML de cada opción de venta. */
+  fullItemPrice?: number | null;
+  normalPrice?: number | null;
+}
+
+/** Chip de un envío a Full en Productos: texto corto, explicación y el detalle de cada opción de venta. */
+export interface FullPlanInfo {
+  label: string;
+  title: string;
+  /** "Venta Full: ..." / "Venta normal: ...". */
+  lines: string[];
 }
 
 /** Resultado de confirmar "Mandé unidades a Full": por plan, si ML encoló la resta y si TN la tomó. */

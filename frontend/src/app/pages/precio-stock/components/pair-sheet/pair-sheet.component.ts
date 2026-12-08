@@ -9,6 +9,7 @@ import { ProductThumbComponent } from '../../../../shared/components/product-thu
 import { CanWriteDirective } from '../../../../shared/directives/can-write.directive';
 import { PairPrices } from '../pair-card/pair-card.component';
 import { pairTitle, pairVariant } from '../pair-row/pair-row.component';
+import { FullPlanInfo } from '../../../../core/services/hub-products.service';
 
 /**
  * Hoja de un producto en el celular (opción A de docs/prototype/productos-mobile.html): stock de cada
@@ -36,7 +37,10 @@ import { pairTitle, pairVariant } from '../pair-row/pair-row.component';
         <p class="ps-note"><i class="ti ti-building-warehouse" aria-hidden="true"></i> {{ depositoStock() }} u. en el depósito Marañón</p>
       }
       @if (fullPlan(); as fp) {
-        <p class="ps-note"><i class="ti ti-truck" aria-hidden="true"></i> {{ fp.title }}</p>
+        <p class="ps-note"><i class="ti ti-truck" aria-hidden="true"></i> {{ fp.label }}</p>
+        @for (line of fp.lines; track line) {
+          <p class="ps-note">{{ line }}</p>
+        }
       }
       @if (fullStock() != null) {
         <p class="ps-note"><i class="ti ti-truck" aria-hidden="true"></i> Publi Full: {{ fullStock() }} u. propias (no sincroniza)</p>
@@ -103,7 +107,7 @@ export class PairSheetComponent implements OnInit {
   /** Stock propio de la publi Full del SKU (`null` = sin publi Full con reserva). */
   readonly fullStock = input<number | null>(null);
   /** Envío a Full por opción de venta: texto corto y explicación. */
-  readonly fullPlan = input<{ label: string; title: string } | null>(null);
+  readonly fullPlan = input<FullPlanInfo | null>(null);
   readonly supplierLabel = input<string | null>(null);
   readonly hasAlert = input(false);
 

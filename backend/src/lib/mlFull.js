@@ -89,8 +89,13 @@ export function hasFullStockLocation(locations) {
  * armado, mercadería sin recibir), la que tiene la marca de inventario de ML (`full`) cuando NO la
  * tienen todas: el `inventory_id` es del User Product y ML podría ponérselo a las dos opciones, y
  * marcarlas a todas dejaría al producto sin ninguna opción sincronizada con TN.
+ *
+ * `knownFullItems` (Set de item ids): las que el asistente "Pasar a Full" anotó como la que va a Full
+ * (`ml_full_plans.full_item_id`). Va antes que la marca de ML porque esa marca la tienen TODAS las
+ * opciones del User Product (confirmado en prod con Agenda Aura, 2026-12-08): sin esto las dos
+ * quedaban como publicaciones normales con el mismo SKU y Productos las escondía por "SKU repetido".
  */
-export function markFullOptions(mlRows) {
+export function markFullOptions(mlRows, knownFullItems = null) {
   const byUp = new Map();
   for (const r of mlRows || []) {
     if (!r?.upId) continue;
@@ -102,6 +107,7 @@ export function markFullOptions(mlRows) {
   for (const [up, rows] of byUp) {
     if (new Set(rows.map((r) => r.itemId)).size < 2) continue;
     let chosen = rows.filter((r) => r.fulfillment === true);
+    if (!chosen.length && knownFullItems?.size) chosen = rows.filter((r) => knownFullItems.has(String(r.itemId)));
     if (!chosen.length) {
       const marked = rows.filter((r) => r.full === true);
       if (marked.length && marked.length < rows.length) chosen = marked;

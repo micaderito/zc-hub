@@ -393,7 +393,7 @@ test('runFullSetup (opción de venta): agrega la opción al mismo producto, anot
   const { deps, calls } = optionDeps();
   const reports = [];
   const res = await runFullSetup(optionPayload(6, [{ itemId: 'MLA1', price: 120 }]), { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r.status]) }, deps);
-  assert.deepEqual(res, { ok: 3, total: 3 });
+  assert.deepEqual(res, { ok: 2, total: 2 });
   assert.equal(calls.added.length, 1);
   assert.equal(calls.added[0][0], 'U1');
   assert.deepEqual(calls.desc, [['MLA9', 'Descripción']]);
@@ -403,11 +403,8 @@ test('runFullSetup (opción de venta): agrega la opción al mismo producto, anot
     { sku: calls.plans[0].sku, upId: calls.plans[0].upId, full: calls.plans[0].fullItemId, normal: calls.plans[0].normalItemId, units: calls.plans[0].units },
     { sku: 'AURA-BEIGE', upId: 'U1', full: 'MLA1', normal: 'MLA9', units: 6 }
   );
-  assert.equal(calls.tasks.length, 1, 'solo el precio Full');
-  assert.equal(calls.tasks[0].kind, 'price_ml');
-  const ctx = JSON.parse(calls.tasks[0].contextJson);
-  assert.equal(ctx.sku, 'AURA-BEIGE-FULL', 'el historial del precio Full va a la pestaña Publi Full');
-  assert.equal(ctx.productDisplay, 'Precio Full (opción de venta)');
+  assert.equal(calls.plans[0].fullPrice, 120, 'el precio Full queda en el plan');
+  assert.deepEqual(calls.tasks, [], 'el precio Full se aplica recién cuando ML recibe la mercadería');
 });
 
 test('runFullSetup (opción de venta): reintentar no crea otra opción si ya existe en el producto', async () => {
