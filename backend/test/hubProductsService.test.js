@@ -178,3 +178,16 @@ test('dos opciones de venta del mismo User Product (comparten SKU) no son SKU re
   assert.equal(g.status, 'linked');
   assert.equal(g.rows.filter((r) => r.full).length, 2);
 });
+
+test('opciones de venta del mismo User Product: un solo producto, la segunda como misma opción (no "solo ML")', () => {
+  const groups = buildHubProducts({
+    mlRows: [
+      { itemId: 'MLA1', variationId: null, sku: 'RAYADA', stock: 50, title: 'Repuesto', format: 'up', upId: 'U1' },
+      { itemId: 'MLA9', variationId: null, sku: 'RAYADA', stock: 50, title: 'Repuesto', format: 'up', upId: 'U1' },
+    ],
+    tnRows: [{ productId: 1, variantId: 2, sku: 'RAYADA', stock: 50 }],
+  });
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].status, 'linked');
+  assert.equal(groups[0].rows.filter((r) => r.sameUpOption).length, 1);
+});

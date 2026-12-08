@@ -178,6 +178,15 @@ export function buildHubProducts({ mlRows = [], tnRows = [] } = {}) {
     if (firstByFamily.has(fk)) mlUf.union(firstByFamily.get(fk), mlNode(r));
     else firstByFamily.set(fk, mlNode(r));
   }
+  // Las opciones de venta de un mismo User Product (modelo "opción de venta" de Full, lib/mlFull.js)
+  // son el mismo producto: comparten SKU y stock por diseño de ML. Sin esto la opción nueva salía como
+  // otro producto "solo en ML" y el asistente la ofrecía como publicación aparte (probado en dev).
+  const firstByUp = new Map();
+  for (const r of mlRows) {
+    if (!r.upId) continue;
+    if (firstByUp.has(r.upId)) mlUf.union(firstByUp.get(r.upId), mlNode(r));
+    else firstByUp.set(r.upId, mlNode(r));
+  }
   // Excepción a "dos publicaciones de ML nunca se juntan": la publi Full (`39000-FULL`, o con la
   // marca de ML) va en el mismo producto que la publi normal de su SKU base (`39000`). El sufijo
   // es el vínculo: no hace falta guardar nada más.
