@@ -57,8 +57,16 @@ export class FullPlansComponent {
   }
 
   async cancel(p: HubFullPlan): Promise<void> {
-    if (!confirm(`¿Cancelar el envío a Full de ${this.label(p)}? No se toca el stock.`)) return;
-    await this.run(() => this.hub.cancelFullPlan(this.productKey(), p.id), 'Envío a Full cancelado.');
+    // Con el envío ya mandado la opción con envío propio se queda (sigue vendiendo lo que no se mandó).
+    const planned = p.status === 'planned';
+    const what = planned
+      ? 'Se finaliza en Mercado Libre la opción de venta que se agregó para Full y la publicación queda como antes.'
+      : 'Las unidades ya figuran como enviadas: la opción de venta se queda en Mercado Libre.';
+    if (!confirm(`¿Cancelar el envío a Full de ${this.label(p)}? ${what} No se toca el stock.`)) return;
+    await this.run(
+      () => this.hub.cancelFullPlan(this.productKey(), p.id),
+      planned ? 'Envío a Full cancelado y opción de venta finalizada en Mercado Libre.' : 'Envío a Full cancelado.',
+    );
   }
 
   async ack(p: HubFullPlan): Promise<void> {

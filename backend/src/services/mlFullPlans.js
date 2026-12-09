@@ -177,3 +177,41 @@ export async function checkFullActivations(deps) {
   }
   return changed;
 }
+
+/**
+ * "Cancelar envío": finaliza en ML la opción de venta que agregó el asistente (`normalItemId`) y
+ * recién entonces marca el plan como cancelado. La original (`fullItemId`, la que posiciona) queda
+ * sola y vuelve a ser la publicación normal, sincronizada con TN. Sin finalizarla, el User Product
+ * quedaba con dos opciones vendiendo el mismo stock con el mismo SKU (2026-12-08).
+ *
+ * Con el envío ya `sent` NO se finaliza nada (la opción con envío propio sigue vendiendo lo que no se
+ * mandó): solo se cancela el plan.
+ * Solo se cierra un ítem que es de verdad la opción agregada: otro ítem que la original, del mismo
+ * User Product y sin logística Full. Si ML no contesta o no la cierra, el plan NO se cancela (tira
+ * con `status` 502): así se puede reintentar. Una opción ya finalizada (a mano en ML) no se toca.
+ * `deps`: `{ token, getItem, closeItem, updateFullPlan, refreshItem }`.
+ */
+export async function cancelFullPlanWithOption(plan, deps) {
+  const fail = (msg) => Object.assign(new Error(msg), { status: 502 });
+  let closed = null;
+  const id = plan.normalItemId ? String(plan.normalItemId) : null;
+  // Solo con el envío todavía planeado: con uno ya enviado la mercadería puede estar yendo a Full, y
+  // cerrar la opción con envío propio dejaría el stock propio sin publicación que lo venda.
+  if (plan.status === 'planned' && id && id !== String(plan.fullItemId || '')) {
+    const item = await deps.getItem(deps.token, id).catch(() => null);
+    if (!item) throw fail(`No se pudo leer la opción de venta ${id} en Mercado Libre. No se canceló nada.`);
+    const sameUp = !plan.upId || !item.user_product_id || item.user_product_id === plan.upId;
+    const isFull = String(item.shipping?.logistic_type || '').toLowerCase() === 'fulfillment';
+    if (item.status !== 'closed' && sameUp && !isFull) {
+      try {
+        await deps.closeItem(deps.token, id);
+      } catch (e) {
+        throw fail(`Mercado Libre no dejó finalizar la opción de venta ${id} (${e.message}). No se canceló nada.`);
+      }
+      closed = id;
+    }
+  }
+  const updated = await deps.updateFullPlan(plan.id, { status: 'cancelled', needsConfirm: false }, { onlyStatus: ['planned', 'sent'] });
+  if (closed) await deps.refreshItem?.(closed).catch(() => {});
+  return { plan: updated, closedItemId: closed };
+}

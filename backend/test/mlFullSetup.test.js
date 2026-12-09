@@ -37,35 +37,6 @@ const legacyCatalog = () => ({
   ],
 });
 
-test('planFullSetup + buildFullSetupPayload: clásica, solo Rosa va a Full; Lila se copia igual', () => {
-  const [group] = buildHubProducts(legacyCatalog());
-  const plan = planFullSetup(group, { ml: [{ sku: '39000', itemId: 'MLA1', variationId: '10', qty: 7 }], tn: new Map([['39000', 3]]) });
-  assert.equal(plan.defaultId, 'MLA1');
-  const pub = plan.publications[0];
-  assert.equal(pub.variants.length, 2);
-  assert.equal(pub.variants[0].suggestedReserve, 3, '70% de 4');
-  assert.equal(pub.variants[1].suggestedReserve, 4, 'Lila sin ventas: la mitad de 7');
-
-  const payload = buildFullSetupPayload(group, plan, {
-    publicationId: 'MLA1',
-    variants: [{ itemId: 'MLA1', variationId: '10', full: true, reserve: 2 }, { itemId: 'MLA1', variationId: '11', full: false }],
-  });
-  const rosa = payload.variants.find((v) => v.sku === '39000');
-  const lila = payload.variants.find((v) => v.sku === '39001');
-  assert.deepEqual([rosa.full, rosa.reserve, rosa.copyStock], [true, 2, 2]);
-  assert.deepEqual([lila.full, lila.reserve, lila.copyStock], [false, 0, 7]);
-  assert.deepEqual(payload.tn['39000'], { productId: 5, variantId: 50 });
-  assert.deepEqual(fullSetupUnits(payload), ['copy:39000', 'copy:39001', 'rename:39000', 'stock:39000', 'stock:39001']);
-});
-
-test('buildFullSetupPayload: valida reserva y que haya algo para Full', () => {
-  const [group] = buildHubProducts(legacyCatalog());
-  const plan = planFullSetup(group);
-  assert.throws(() => buildFullSetupPayload(group, plan, { publicationId: 'MLA1', variants: [] }), /al menos una/);
-  assert.throws(() => buildFullSetupPayload(group, plan, { publicationId: 'MLA1', variants: [{ itemId: 'MLA1', variationId: '10', full: true, reserve: 9 }] }), /entre 0 y 4/);
-  assert.throws(() => buildFullSetupPayload(group, plan, { publicationId: 'MLA9', variants: [] }), /no es de este producto/);
-});
-
 test('planFullSetup: los ítems de una ficha de User Products son una sola publicación', () => {
   const [group] = buildHubProducts({
     mlRows: [
@@ -134,123 +105,6 @@ function fakeDeps(over = {}) {
   };
   return { deps, calls };
 }
-
-function payloadOf() {
-  const [group] = buildHubProducts(legacyCatalog());
-  return buildFullSetupPayload(group, planFullSetup(group), {
-    publicationId: 'MLA1',
-    variants: [{ itemId: 'MLA1', variationId: '10', full: true, reserve: 2 }, { itemId: 'MLA1', variationId: '11', full: false }],
-  });
-}
-
-test('runFullSetup: copia cada variante, renombra solo la que va a Full y reparte el stock', async () => {
-  const { deps, calls } = fakeDeps();
-  const reports = [];
-  const res = await runFullSetup(payloadOf(), { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r.status]) }, deps);
-  assert.deepEqual(res, { ok: 5, total: 5 });
-  assert.equal(calls.created.length, 2);
-  assert.deepEqual(calls.created.map((b) => b.attributes.find((a) => a.id === 'SELLER_SKU').value_name), ['39000', '39001']);
-  assert.deepEqual(calls.created.map((b) => b.available_quantity), [2, 7]);
-  assert.equal(calls.desc.length, 2);
-  assert.deepEqual(calls.skus, [['MLA1', '10', '39000-FULL']]);
-  assert.deepEqual(calls.tasks.map((t) => [t.variationId, t.targetQty]), [['10', 2], ['11', 0]]);
-  assert.deepEqual(calls.tn, [[5, 50, 2], [5, 51, 7]]);
-});
-
-test('runFullSetup: la reserva de la original viaja como reserva Full (ML ya puede marcarla para Full)', async () => {
-  const { deps, calls } = fakeDeps();
-  await runFullSetup(payloadOf(), { token: 't', done: new Set(), report: async () => {} }, deps);
-  const ctxOf = (vid) => JSON.parse(calls.tasks.find((t) => t.kind === 'stock_ml_set' && t.variationId === vid).contextJson);
-  assert.equal(ctxOf('10').fullReserve, true, 'la que va a Full');
-  assert.equal(ctxOf('10').sku, '39000-FULL');
-  assert.equal(ctxOf('11').fullReserve, undefined, 'la que no va a Full sigue con su SKU');
-});
-
-test('runFullSetup: el reparto espera a la Cola ML y falla si ML no aplicó la reserva', async () => {
-  const { deps, calls } = fakeDeps();
-  deps.enqueueMlTask = async (t) => { calls.tasks.push(t); return calls.tasks.length; };
-  deps.getMlTaskStatus = async (id) => (calls.tasks[id - 1].variationId === '10'
-    ? { status: 'failed', attempts: 5, lastError: 'La publicación está en Full: su stock lo maneja Mercado Libre' }
-    : { status: 'done', attempts: 1 });
-  deps.mlTaskWaitMs = 50;
-  const reports = [];
-  const res = await runFullSetup(payloadOf(), { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r]) }, deps);
-  const stock = (sku) => reports.find(([k]) => k === `stock:${sku}`)[1];
-  assert.equal(stock('39000').status, 'error');
-  assert.match(stock('39000').detail, /Cola ML no pudo.*maneja Mercado Libre/);
-  assert.equal(stock('39001').status, 'ok');
-  assert.equal(res.ok, res.total - 1);
-});
-
-test('runFullSetup: una copia que ya existe se adopta (reintento) y lo hecho se saltea', async () => {
-  const { deps, calls } = fakeDeps({ existing: { '39000': 'MLCOPY' } });
-  const reports = [];
-  const res = await runFullSetup(payloadOf(), { token: 't', done: new Set(['copy:39001']), report: async (k, r) => reports.push([k, r]) }, deps);
-  assert.equal(res.ok, 5);
-  assert.equal(calls.created.length, 0, 'no duplica la copia');
-  assert.equal(reports.find(([k]) => k === 'copy:39000')[1].externalId, 'MLCOPY');
-});
-
-test('runFullSetup: si falla la copia no renombra la original', async () => {
-  const { deps, calls } = fakeDeps({ createFails: true });
-  const reports = [];
-  const res = await runFullSetup(payloadOf(), { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r.status]) }, deps);
-  assert.equal(res.ok, 0);
-  assert.deepEqual(reports, [['copy:39000', 'error']]);
-  assert.deepEqual(calls.skus, []);
-  assert.deepEqual(calls.tasks, []);
-});
-
-test('runFullSetup: si ML cuelga la copia del mismo User Product que la original, no renombra nada', async () => {
-  const { deps, calls } = fakeDeps();
-  const original = await deps.ml.getItem();
-  original.variations[0].user_product_id = 'MLAU1';
-  original.variations[1].user_product_id = 'MLAU2';
-  deps.ml.getItem = async (_t, id) => (id === 'MLNEW1' ? { id, user_product_id: 'MLAU1' } : id === 'MLNEW2' ? { id, user_product_id: 'MLAU9' } : original);
-  const reports = [];
-  const res = await runFullSetup(payloadOf(), { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r]) }, deps);
-  assert.equal(res.ok, 0);
-  assert.equal(reports.length, 1);
-  assert.equal(reports[0][0], 'copy:39000');
-  assert.equal(reports[0][1].status, 'error');
-  assert.match(reports[0][1].detail, /mismo producto que la original \(MLAU1\).*cerrá la copia MLNEW1/);
-  assert.deepEqual(calls.skus, [], 'la original sigue con su SKU');
-  assert.deepEqual(calls.tasks, []);
-});
-
-test('runFullSetup: una copia en su propio User Product sigue de largo', async () => {
-  const { deps, calls } = fakeDeps();
-  const original = await deps.ml.getItem();
-  original.variations[0].user_product_id = 'MLAU1';
-  original.variations[1].user_product_id = 'MLAU2';
-  deps.ml.getItem = async (_t, id) => (id.startsWith('MLNEW') ? { id, user_product_id: `MLAU-${id}` } : original);
-  const res = await runFullSetup(payloadOf(), { token: 't', done: new Set(), report: async () => {} }, deps);
-  assert.deepEqual(res, { ok: 5, total: 5 });
-  assert.deepEqual(calls.skus, [['MLA1', '10', '39000-FULL']]);
-});
-
-test('buildFullSetupPayload + runFullSetup: el precio Full va al final, por la Cola ML, solo para ítems que van a Full', async () => {
-  const [group] = buildHubProducts(legacyCatalog());
-  const plan = planFullSetup(group);
-  const payload = buildFullSetupPayload(group, plan, {
-    publicationId: 'MLA1',
-    variants: [{ itemId: 'MLA1', variationId: '10', full: true, reserve: 2 }, { itemId: 'MLA1', variationId: '11', full: false }],
-    prices: [{ itemId: 'MLA1', price: 12210.4 }, { itemId: 'MLA9', price: 1 }],
-  });
-  assert.deepEqual(payload.prices, [{ itemId: 'MLA1', price: 12210 }], 'redondea y descarta ítems ajenos');
-  assert.equal(fullSetupUnits(payload).at(-1), 'price:MLA1');
-
-  const { deps, calls } = fakeDeps();
-  const res = await runFullSetup(payload, { token: 't', done: new Set(), report: async () => {} }, deps);
-  assert.equal(res.ok, res.total);
-  const priceTask = calls.tasks.find((t) => t.kind === 'price_ml');
-  assert.deepEqual([priceTask.itemId, priceTask.targetPrice], ['MLA1', 12210]);
-  assert.equal(JSON.parse(priceTask.contextJson).sku, '39000-FULL');
-
-  assert.throws(() => buildFullSetupPayload(group, plan, {
-    publicationId: 'MLA1', variants: [{ itemId: 'MLA1', variationId: '10', full: true, reserve: 1 }], prices: [{ itemId: 'MLA1', price: 0 }],
-  }), /mayor a 0/);
-});
 
 /** Producto ya preparado: original MLA1 renombrada (-FULL, reserva 3) + copia MLA2 (2) + TN (2). */
 const preparedCatalog = (over = {}) => ({
@@ -458,4 +312,30 @@ test('planFullSetup: un User Product que ya tiene su opción de venta sale una v
   assert.equal(plan.publications.length, 1, 'la opción no queda como publicación aparte');
   assert.equal(plan.publications[0].variants.length, 1);
   assert.match(plan.publications[0].variants[0].blocked, /opción de venta/);
+});
+
+test('clásica (variations[]): el asistente la muestra bloqueada y nunca arma una copia', () => {
+  const [group] = buildHubProducts(legacyCatalog());
+  const plan = planFullSetup(group);
+  const pub = plan.publications[0];
+  assert.ok(pub.variants.every((v) => /clásica/i.test(v.blocked || '')));
+  assert.throws(
+    () => buildFullSetupPayload(group, plan, { publicationId: 'MLA1', variants: [{ itemId: 'MLA1', variationId: '10', full: true, reserve: 2 }] }),
+    (e) => e.status === 400 && /clásica/i.test(e.message),
+  );
+});
+
+test('runFullSetup: un job viejo de copia (reintento) falla sin crear ni renombrar nada', async () => {
+  const payload = {
+    kind: 'full', mode: 'copy', groupKey: 'ml:MLA1', originalItemIds: ['MLA1'], prices: [], tn: {},
+    variants: [{ itemId: 'MLA1', variationId: '10', sku: '39000', full: true, reserve: 2, copyStock: 2 }],
+  };
+  const { deps, calls } = fakeDeps();
+  const reports = [];
+  const res = await runFullSetup(payload, { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r.status]) }, deps);
+  assert.equal(res.ok, 0);
+  assert.deepEqual(calls.created, []);
+  assert.deepEqual(calls.skus, []);
+  assert.deepEqual(calls.tasks, []);
+  assert.ok(reports.length && reports.every(([, st]) => st === 'error'));
 });

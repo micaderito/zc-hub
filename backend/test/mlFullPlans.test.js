@@ -1,7 +1,7 @@
 /** Envíos Full por opción de venta: vista previa de "Mandé unidades" y detección de Full activo. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { previewFullSent, applyFullSent, checkFullActivations, plansForGroup } from '../src/services/mlFullPlans.js';
+import { previewFullSent, applyFullSent, checkFullActivations, plansForGroup, cancelFullPlanWithOption } from '../src/services/mlFullPlans.js';
 
 const group = {
   rows: [
@@ -102,4 +102,60 @@ test('applyFullSent: sin la tarea de ML encolada no se marca enviado', async () 
     updateFullPlan: async (id, f) => updates.push([id, f.status]),
   });
   assert.deepEqual(updates, []);
+});
+
+function cancelDeps(item, { closeFails = false } = {}) {
+  const calls = { closed: [], updated: [], refreshed: [] };
+  return {
+    calls,
+    deps: {
+      token: 't',
+      getItem: async () => item,
+      closeItem: async (t, id) => { if (closeFails) throw new Error('400'); calls.closed.push(id); },
+      updateFullPlan: async (id, fields) => { calls.updated.push([id, fields.status]); return { id, status: fields.status }; },
+      refreshItem: async (id) => { calls.refreshed.push(id); },
+    },
+  };
+}
+const cancelPlan = { id: 5, status: 'planned', upId: 'U1', fullItemId: 'MLA1', normalItemId: 'MLA9' };
+
+test('cancelar envío: finaliza la opción de venta agregada y cancela el plan', async () => {
+  const { calls, deps } = cancelDeps({ id: 'MLA9', status: 'active', user_product_id: 'U1', shipping: { logistic_type: 'xd_drop_off' } });
+  const out = await cancelFullPlanWithOption(cancelPlan, deps);
+  assert.deepEqual(calls.closed, ['MLA9']);
+  assert.deepEqual(calls.updated, [[5, 'cancelled']]);
+  assert.deepEqual(calls.refreshed, ['MLA9']);
+  assert.equal(out.closedItemId, 'MLA9');
+});
+
+test('cancelar envío: si ML no la finaliza, el plan no se cancela', async () => {
+  const { calls, deps } = cancelDeps({ id: 'MLA9', status: 'active', user_product_id: 'U1' }, { closeFails: true });
+  await assert.rejects(cancelFullPlanWithOption(cancelPlan, deps), (e) => e.status === 502);
+  assert.deepEqual(calls.updated, []);
+});
+
+test('cancelar envío: no cierra una ya finalizada, de otro producto ni con logística Full', async () => {
+  for (const item of [
+    { status: 'closed', user_product_id: 'U1' },
+    { status: 'active', user_product_id: 'U2' },
+    { status: 'active', user_product_id: 'U1', shipping: { logistic_type: 'fulfillment' } },
+  ]) {
+    const { calls, deps } = cancelDeps(item);
+    const out = await cancelFullPlanWithOption(cancelPlan, deps);
+    assert.deepEqual(calls.closed, []);
+    assert.deepEqual(calls.updated, [[5, 'cancelled']]);
+    assert.equal(out.closedItemId, null);
+  }
+  // Nunca la original.
+  const { calls, deps } = cancelDeps({ status: 'active', user_product_id: 'U1' });
+  await cancelFullPlanWithOption({ ...cancelPlan, normalItemId: 'MLA1' }, deps);
+  assert.deepEqual(calls.closed, []);
+});
+
+test('cancelar envío ya enviado: cancela el plan pero no finaliza la opción con envío propio', async () => {
+  const { calls, deps } = cancelDeps({ id: 'MLA9', status: 'active', user_product_id: 'U1' });
+  const out = await cancelFullPlanWithOption({ ...cancelPlan, status: 'sent' }, deps);
+  assert.deepEqual(calls.closed, []);
+  assert.deepEqual(calls.updated, [[5, 'cancelled']]);
+  assert.equal(out.closedItemId, null);
 });
