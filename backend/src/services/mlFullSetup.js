@@ -44,7 +44,7 @@ export function fullReserves(group) {
   for (const r of rows) {
     // La opción de venta Full de un User Product no tiene reserva: su stock lo maneja ML (ver
     // services/mlFullPlans.js para lo que se manda).
-    if (!r.full || !r.ml || r.ml.fullOption) continue;
+    if (!r.full || !r.ml || r.ml.fullOption || r.ml.fullLeftover) continue;
     const sku = fullBaseSku(r.ml.sku);
     const pair = rows.find((x) => !x.full && x.sku === sku);
     out.push({
@@ -198,6 +198,13 @@ export function salesShare(sales, sku, itemId, variationId) {
 }
 
 /**
+ * Una clásica con variaciones (o un ítem sin User Product) no admite una segunda opción de venta, y
+ * el asistente NUNCA la duplica (2026-12-08: la copia de la agenda 39000 creó dos fichas nuevas y le
+ * cambió el SKU a la original). Hay que migrarla primero desde ML al modelo nuevo.
+ */
+const CLASSIC_BLOCKED = 'Publicación clásica: migrala en Mercado Libre a variantes con precio propio y volvé a abrir esto';
+
+/**
  * Qué se puede pasar a Full en un producto del hub, con la sugerencia de reparto por variante.
  * Devuelve `{ publications, defaultId, hasFull }`: cada publicación de ML del producto que todavía no
  * es Full, con sus variantes (las que tienen SKU). Los ítems de una misma ficha de User Products son
@@ -252,7 +259,9 @@ export function planFullSetup(group, sales = null) {
           ? 'Sin ventas en los últimos 30 días: la mitad.'
           : `El ${pct(share)}% de las ventas de este SKU (30 días) fueron por esta publicación.`,
         // Sin SKU no hay cómo renombrarla ni sincronizar la copia.
-        blocked: !sku ? 'Sin SKU' : hasOption ? 'Ya tiene su opción de venta para Full' : null,
+        blocked: pub.format !== 'up'
+          ? CLASSIC_BLOCKED
+          : !sku ? 'Sin SKU' : hasOption ? 'Ya tiene su opción de venta para Full' : null,
       });
     }
   }
@@ -274,8 +283,9 @@ const variantKey = (v) => `${v.itemId}:${v.variationId ?? ''}`;
 export function buildFullSetupPayload(group, plan, request) {
   const pub = plan.publications.find((p) => p.id === request?.publicationId);
   if (!pub) throw Object.assign(new Error('Esa publicación no es de este producto o ya es Full.'), { status: 400 });
-  const wanted = new Map((request.variants || []).map((v) => [variantKey(v), v]));
   const optionMode = isOptionMode(pub);
+  if (!optionMode) throw err400(`${CLASSIC_BLOCKED}. No se duplican publicaciones.`);
+  const wanted = new Map((request.variants || []).map((v) => [variantKey(v), v]));
   const variants = [];
   for (const v of pub.variants) {
     const req = wanted.get(variantKey(v));
@@ -506,6 +516,13 @@ async function waitQueuedStock(deps, taskId) {
  */
 export async function runFullSetup(payload, ctx, deps) {
   const keys = fullSetupUnits(payload);
+  // El modelo viejo (copia + `-FULL`) ya no corre nunca, ni al reintentar un job de antes.
+  if (payload.mode !== 'option') {
+    for (const key of keys) {
+      if (!ctx.done.has(key)) await ctx.report(key, { status: 'error', detail: `${CLASSIC_BLOCKED}. No se duplican publicaciones.` });
+    }
+    return { ok: 0, total: keys.length };
+  }
   let ok = 0;
   const token = ctx.token;
   const originals = new Set(payload.originalItemIds || payload.variants.map((v) => v.itemId));

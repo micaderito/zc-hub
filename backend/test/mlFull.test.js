@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isFullSku, fullBaseSku, fullSkuOf, mlItemIsFulfillment, mlItemIsInFull, isFullRow, mlOrderIsFulfillment } from '../src/lib/mlFull.js';
+import { isFullSku, fullBaseSku, fullSkuOf, mlItemIsFulfillment, mlItemIsInFull, isFullRow, mlOrderIsFulfillment, markFullLeftovers, markFullOptions } from '../src/lib/mlFull.js';
 import { buildHubProducts, linkCandidates } from '../src/services/hubProductsService.js';
 import { buildStockBySku, effectiveStock } from '../src/services/alertsService.js';
 
@@ -115,4 +115,56 @@ test('alertas/Pedidos: lo que está en el depósito de ML no es stock propio; la
   assert.equal(effectiveStock(map.get('39000')), 7, '2 compartidas + 5 reservadas');
   assert.equal(map.has('39000-FULL'), false);
   assert.equal(map.has('41000'), false, 'ya en Full: no suma');
+});
+
+test('clásica pasada a Full sin todas las variantes: las que quedan en la original no son "SKU repetido"', () => {
+  const mlRows = [
+    // Original (clásica): Cuadrille fue a Full, Lila no (quedó en 0 con el SKU de siempre).
+    { itemId: 'MLA1', variationId: 11, sku: '39000-CUADRILLE-FULL', stock: 1, title: 'Agenda', format: 'legacy' },
+    { itemId: 'MLA1', variationId: 12, sku: '39000-LILA', stock: 0, title: 'Agenda', format: 'legacy' },
+    // Copia (ficha UP): todas las variantes con el SKU de siempre.
+    { itemId: 'MLA2', variationId: null, sku: '39000-CUADRILLE', stock: 2, title: 'Agenda', format: 'up', upId: 'U2' },
+    { itemId: 'MLA3', variationId: null, sku: '39000-LILA', stock: 4, title: 'Agenda', format: 'up', upId: 'U3' },
+  ];
+  markFullLeftovers(mlRows);
+  assert.equal(mlRows[1].fullLeftover, true);
+  assert.equal(isFullRow(mlRows[1]), true);
+  assert.equal(mlRows[3].fullLeftover, undefined, 'la copia sigue siendo la normal');
+  const tnRows = [
+    { productId: 7, variantId: 71, sku: '39000-CUADRILLE', stock: 2, productName: 'Agenda' },
+    { productId: 7, variantId: 72, sku: '39000-LILA', stock: 4, productName: 'Agenda' },
+  ];
+  const rows = buildHubProducts({ mlRows, tnRows }).flatMap((g) => g.rows);
+  assert.ok(rows.every((r) => !r.duplicate), 'ninguna fila repetida');
+  assert.equal(rows.find((r) => !r.full && r.sku === '39000-LILA').ml.itemId, 'MLA3', 'TN va con la copia');
+});
+
+test('markFullLeftovers: sin copia en otra publicación, la variante sin -FULL no se toca', () => {
+  const mlRows = [
+    { itemId: 'MLA1', variationId: 11, sku: 'A-FULL', stock: 1 },
+    { itemId: 'MLA1', variationId: 12, sku: 'B', stock: 3 },
+  ];
+  markFullLeftovers(mlRows);
+  assert.equal(mlRows[1].fullLeftover, undefined);
+  // Y se recalcula: si la copia desaparece, la marca se va.
+  mlRows.push({ itemId: 'MLA2', variationId: null, sku: 'B', stock: 3 });
+  markFullLeftovers(mlRows);
+  assert.equal(mlRows[1].fullLeftover, true);
+  markFullLeftovers(mlRows.slice(0, 2));
+  assert.equal(mlRows[1].fullLeftover, undefined);
+});
+
+test('markFullOptions: el plan cancelado sigue diciendo cuál opción es la Full', () => {
+  // Las dos opciones con la marca de ML (la tiene todo el User Product): sin el plan, ninguna.
+  const rows = () => [
+    { itemId: 'MLA1', sku: 'BP2630', upId: 'U1', full: true, stock: 10 },
+    { itemId: 'MLA9', sku: 'BP2630', upId: 'U1', full: true, stock: 10 },
+  ];
+  const none = rows();
+  markFullOptions(none, new Set());
+  assert.ok(none.every((r) => !r.fullOption));
+  const withPlan = rows();
+  markFullOptions(withPlan, new Set(['MLA1']));
+  assert.equal(withPlan[0].fullOption, true);
+  assert.equal(withPlan[1].fullOption, undefined);
 });

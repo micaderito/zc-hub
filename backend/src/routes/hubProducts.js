@@ -8,7 +8,7 @@ import { persistSkuToChannels } from '../services/syncService.js';
 import { buildHubProducts, queryHubProducts, linkCandidates } from '../services/hubProductsService.js';
 import crypto from 'crypto';
 import { listActivePublicationEdits, getRecentSalesBySku, createPublishJob, enqueueMlTask, listFullPlans, updateFullPlan } from '../db.js';
-import { plansForGroup, previewFullSent, applyFullSent } from '../services/mlFullPlans.js';
+import { plansForGroup, previewFullSent, applyFullSent, cancelFullPlanWithOption } from '../services/mlFullPlans.js';
 import { planFullSetup, buildFullSetupPayload, fullReserves, planFullMove, planFullSent, planFullSplit, applyFullWrites } from '../services/mlFullSetup.js';
 
 export const hubProductsRoutes = Router();
@@ -368,18 +368,35 @@ hubProductsRoutes.post('/:key/full-plans/sent', async (req, res) => {
   }
 });
 
-/** Cancela un envío a Full (planeado o enviado). No toca stock. */
+/**
+ * Cancela un envío a Full (planeado o enviado): finaliza en ML la opción de venta que agregó el
+ * asistente y marca el plan cancelado (`cancelFullPlanWithOption`). No toca stock.
+ */
 hubProductsRoutes.post('/:key/full-plans/:id/cancel', async (req, res) => {
   try {
     const group = await groupOr404(req, res);
     if (!group) return;
     const plan = planOf(await groupPlans(group), req.params.id);
     if (!plan) return res.status(404).json({ error: 'Ese envío a Full no es de este producto.' });
-    const updated = await updateFullPlan(plan.id, { status: 'cancelled', needsConfirm: false }, { onlyStatus: ['planned', 'sent'] });
-    if (!updated) return res.status(409).json({ error: 'Ese envío ya está activo en Full: no se puede cancelar desde acá.' });
-    res.json({ plan: updated });
+    if (!['planned', 'sent'].includes(plan.status)) return res.status(409).json({ error: 'Ese envío ya está activo en Full: no se puede cancelar desde acá.' });
+    const ml = await import('../lib/mercadolibre.js');
+    const { getMlToken } = await import('../store.js');
+    const { refreshMlItemInSnapshot } = await import('../services/conflictsService.js');
+    const token = await getMlToken();
+    const out = await cancelFullPlanWithOption(plan, {
+      token,
+      getItem: ml.getItem,
+      closeItem: (t, id) => ml.updateItem(t, id, { status: 'closed' }),
+      updateFullPlan,
+      refreshItem: (id) => refreshMlItemInSnapshot(token, id),
+    });
+    if (!out.plan) {
+      const closedNote = out.closedItemId ? ` La opción de venta ${out.closedItemId} ya quedó finalizada en Mercado Libre.` : '';
+      return res.status(409).json({ error: `Ese envío ya está activo en Full: no se puede cancelar desde acá.${closedNote}` });
+    }
+    res.json(out);
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    res.status(e.status || 500).json({ error: e.message });
   }
 });
 

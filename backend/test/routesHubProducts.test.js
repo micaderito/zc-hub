@@ -152,23 +152,17 @@ test('GET /:key/full-plan devuelve la publicación con la reserva sugerida', asy
   const v = r.publications[0].variants.find((x) => x.sku === 'LED-RAY');
   assert.equal(v.suggestedReserve, 2, 'sin ventas: la mitad de 4');
   assert.equal(v.fullSku, 'LED-RAY-FULL');
-  assert.equal(r.publications[0].variants.find((x) => !x.sku).blocked, 'Sin SKU');
+  assert.match(v.blocked, /clásica/i, 'una clásica no se pasa a Full: hay que migrarla en ML');
   assert.equal((await fetch(baseUrl + '/nada/full-plan')).status, 404);
 });
 
-test('POST /:key/full encola el job; 400 si se elige una variante sin SKU', async () => {
+test('POST /:key/full: una clásica da 400 y no encola nada (nunca se duplica)', async () => {
   const key = encodeURIComponent('ml:MLA1');
-  const ok = await post(`/${key}/full`, { publicationId: 'MLA1', variants: [{ itemId: 'MLA1', variationId: '1', full: true, reserve: 3 }] });
-  assert.equal(ok.status, 202);
-  assert.ok((await ok.json()).jobId);
-  assert.equal(state.jobs.length, 1);
-  assert.equal(state.jobs[0].kind, 'full');
-  const payload = JSON.parse(state.jobs[0].payloadJson);
-  assert.equal(payload.variants.find((v) => v.sku === 'LED-RAY').reserve, 3);
-
-  const bad = await post(`/${key}/full`, { publicationId: 'MLA1', variants: [{ itemId: 'MLA1', variationId: '2', full: true }] });
+  const before = state.jobs.length;
+  const bad = await post(`/${key}/full`, { publicationId: 'MLA1', variants: [{ itemId: 'MLA1', variationId: '1', full: true, reserve: 3 }] });
   assert.equal(bad.status, 400);
-  assert.match((await bad.json()).error, /sin sku/i);
+  assert.match((await bad.json()).error, /clásica/i);
+  assert.equal(state.jobs.length, before);
 });
 
 test('POST /:key/full-quote cotiza las variantes elegidas con su precio de hoy y las ventas por día', async () => {

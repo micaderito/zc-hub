@@ -46,7 +46,7 @@ export function buildStockBySku(snapshotData) {
   for (const r of snapshotData?.mlRows || []) {
     if (!isFullRow(r)) { upd(r.sku, 'ml', r.stock); continue; }
     // Lo que ya está en el depósito de ML (con su marca, o la opción de venta Full) no suma.
-    if (r.full === true || r.fullOption || !r.sku) continue;
+    if (r.full === true || r.fullOption || r.fullLeftover || !r.sku) continue;
     const base = fullBaseSku(r.sku);
     const entry = map.get(base) || { ml: null, tn: null };
     entry.reserve = (entry.reserve || 0) + (Number(r.stock) || 0);

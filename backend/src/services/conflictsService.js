@@ -25,7 +25,7 @@ import { skuIndex, detectSkuRenames } from './skuRename.js';
 import { rememberStockWrite, consumeStockEcho, mlStockEchoKey, tnStockEchoKey, matchPriceEcho, mlPriceEchoKey, tnPriceEchoKey, __resetStockEchoesForTests } from '../lib/stockEcho.js';
 import * as ml from '../lib/mercadolibre.js';
 import * as tn from '../lib/tiendanube.js';
-import { mlItemIsFulfillment, isFullRow, markFullOptions, locationQty, hasFullStockLocation } from '../lib/mlFull.js';
+import { mlItemIsFulfillment, isFullRow, markFullOptions, markFullLeftovers, locationQty, hasFullStockLocation } from '../lib/mlFull.js';
 
 /** Extrae el SKU del vendedor (SELLER_SKU). No usar obj.sku ni GTIN/EAN: ese es el código universal del producto. */
 function getMlSku(obj) {
@@ -265,15 +265,35 @@ async function loadSnapshot() {
  * @param {object} data filas crudas { mlRows, tnRows }
  * @param {'parche'|'webhook'|'crawl'} [source] de dónde vino el cambio (solo para sku_renames)
  */
+/** Saca de la foto las publicaciones de ML que ya no venden (ver `storeSnapshot`). */
+export function dropGoneMlRows(mlRows) {
+  const liveItemsBySku = new Map();
+  for (const r of mlRows) {
+    if (!r?.sku || r.status === 'closed' || r.status === 'inactive') continue;
+    if (!liveItemsBySku.has(r.sku)) liveItemsBySku.set(r.sku, new Set());
+    liveItemsBySku.get(r.sku).add(r.itemId);
+  }
+  return mlRows.filter((r) => {
+    if (r?.status === 'closed') return false;
+    if (r?.status !== 'inactive') return true;
+    return !(r.sku && [...(liveItemsBySku.get(r.sku) || [])].some((id) => id !== r.itemId));
+  });
+}
+
 async function storeSnapshot(data, source = 'parche') {
   // Una publicación finalizada en ML (`closed`) ya no vende: no es par de TN, ni Full, ni un SKU
   // repetido. Se saca acá, por donde pasan el crawl, los webhooks y los parches (incidente
   // 2026-12-07: las copias de Agenda Aura cerradas en ML seguían como "Full · no sincroniza" con su
   // reserva). Si la vuelven a publicar, ML le da otro id y entra como publicación nueva.
-  if (Array.isArray(data?.mlRows)) data.mlRows = data.mlRows.filter((r) => r?.status !== 'closed');
+  // Una `inactive` ("Inactiva" en ML) solo sale si su SKU ya lo vende otra publicación: es la clásica
+  // vieja después de migrarla a variantes con precio propio (2026-12-08). ML también deja inactiva una
+  // publicación por moderación y la reactiva: esa sigue en la foto, para que las ventas de TN le
+  // descuenten. Una pausada (`paused`) siempre queda.
+  if (Array.isArray(data?.mlRows)) data.mlRows = dropGoneMlRows(data.mlRows);
   // Opción Full de un User Product con varias opciones de venta (ver lib/mlFull.js): se recalcula
   // en cada guardado, así la marca siempre corresponde a las filas que hay.
   markFullOptions(data.mlRows, await fullPlanItemIds());
+  markFullLeftovers(data.mlRows);
   const { renames, skipped } = detectSkuRenames(lastSkuIndex, data);
   lastSkuIndex = skuIndex(data);
   memSnapshot = { at: Date.now(), data };
@@ -324,8 +344,10 @@ function crawlAndStore() {
 }
 
 /**
- * Ítems que el asistente "Pasar a Full" anotó como la opción que va a Full (`ml_full_plans`, sin los
- * cancelados). Ver `markFullOptions`. La tabla es chica; import perezoso para no sumarle una
+ * Ítems que el asistente "Pasar a Full" anotó como la opción que va a Full (`ml_full_plans`). Ver
+ * `markFullOptions`. Los cancelados TAMBIÉN cuentan: cancelar el envío no borra la opción de venta en
+ * ML, y sin la marca las dos opciones quedaban como publicaciones normales con el mismo SKU →
+ * "SKU repetido" y el producto desaparecía de Productos (2026-12-08). La tabla es chica; import perezoso para no sumarle una
  * dependencia a los mocks de db.js de los tests.
  */
 async function fullPlanItemIds() {
@@ -333,7 +355,7 @@ async function fullPlanItemIds() {
   try {
     const db = await import('../db.js');
     const plans = (await db.listFullPlans?.({})) || [];
-    return new Set(plans.filter((p) => p.status !== 'cancelled' && p.fullItemId).map((p) => String(p.fullItemId)));
+    return new Set(plans.filter((p) => p.fullItemId).map((p) => String(p.fullItemId)));
   } catch (e) {
     console.warn('[Full] planes para marcar la opción Full:', e.message);
     return null;

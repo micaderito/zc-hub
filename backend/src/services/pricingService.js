@@ -157,7 +157,7 @@ export function buildSkuPrices(mlRows = [], tnRows = [], resolveMl = () => null,
 export function buildFullBySku(mlRows = []) {
   const out = new Map();
   for (const r of mlRows) {
-    if (!r?.sku || !isFullRow(r)) continue;
+    if (!r?.sku || !isFullRow(r) || r.fullLeftover) continue;
     const base = fullBaseSku(r.sku);
     if (!out.has(base)) out.set(base, { itemId: r.itemId, variationId: r.variationId ?? null, price: Number(r.price) > 0 ? Number(r.price) : null });
   }
