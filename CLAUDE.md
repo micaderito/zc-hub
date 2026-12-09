@@ -1690,8 +1690,11 @@ adapta en vez de pelearlo:
   **El precio Full se pone recién cuando ML recibe la mercadería** (2026-12-08): ponerlo al crear la opción
   dejaba a la original vendiendo con envío propio al precio de Full (Aura a $54.100 mientras tanto).
   `checkFullActivations` lo encola por la Cola ML (`applyPlanFullPrice`, una vez, `price_applied_at`) al
-  detectar `meli_facility`. Una clásica o un ítem simple sigue
-  con copia + `-FULL` (con la guarda `sharedUserProduct`).
+  detectar `meli_facility`. **Una clásica (o un ítem sin User
+  Product) NUNCA se duplica** (2026-12-08, a pedido de la usuaria: la copia de la agenda 39000 creó dos
+  fichas y le cambió el SKU a la original): el asistente la muestra bloqueada ("migrala en Mercado Libre"),
+  `buildFullSetupPayload` da 400 y `runFullSetup` falla sin tocar nada si le llega un job viejo de copia.
+  Se migra desde ML (UPtin) y recién ahí se le agrega la opción de venta.
 - **Cuál es la Full** (`markFullOptions`, en cada `storeSnapshot`): en un User Product con 2+ ítems, el de
   logística `fulfillment`, si no el `full_item_id` de su plan de Full (`fullPlanItemIds`), y si no el único
   con la marca de ML queda `fullOption: true`. La marca de ML (`inventory_id`) es del User Product: apenas se
@@ -1725,9 +1728,22 @@ adapta en vez de pelearlo:
   `index.js`) mira el stock del User Product: con `meli_facility` un plan `sent` pasa a `active` y queda
   `needsConfirm` para que la usuaria revise su stock propio (no sabemos si ML además descuenta lo recibido),
   y uno `planned` queda avisando que falta registrar el envío.
+- **Cancelar un envío finaliza la opción de venta** (2026-12-08, `cancelFullPlanWithOption` en
+  `mlFullPlans.js`): con el envío `planned`, cierra en ML el `normalItemId` del plan (solo si es otro
+  ítem del mismo User Product y sin logística Full; con uno `sent` no cierra nada: la mercadería puede
+  estar yendo a Full y la opción propia vende el resto) y recién ahí cancela el plan; si ML no la cierra, 502 y no se cancela
+  nada. La original queda sola, como antes. Además el plan cancelado sigue diciendo cuál opción es la
+  Full (`fullPlanItemIds` incluye los cancelados): si la opción sigue viva, las dos opciones no quedan
+  como "SKU repetido" (el producto desaparecía de Productos).
+- **Clásica con variantes que no van a Full** (2026-12-08): quedan en la original con el SKU de siempre
+  y stock 0, igual que su copia. `markFullLeftovers` (`lib/mlFull.js`, en `storeSnapshot`) las marca
+  `fullLeftover` (cuentan como fila Full: ni par de TN, ni duplicado, ni reserva, ni precio Full) solo
+  si el SKU está en otra publicación de ML.
 - **Publicaciones cerradas** (`status: 'closed'`, "Finalizada") se sacan de la foto en `storeSnapshot`: no
   venden, así que no son par, ni Full, ni duplicado (las copias de Aura cerradas seguían como "Full · no
-  sincroniza").
+  sincroniza"). Una **inactiva** (`inactive`) sale solo si su SKU ya lo vende otra publicación (la
+  clásica vieja después de migrarla, 2026-12-08; `dropGoneMlRows`): ML también deja inactiva una por
+  moderación y la reactiva, y esa tiene que seguir recibiendo los descuentos de las ventas de TN.
 - La doc de ML se contradice sobre si escribir `selling_address` pide Flex ("Stock distribuido" dice que
   cubre xd_drop_off; "Convivencia Full/Flex" pide Flex): ante un 400 la Cola ML prueba el `PUT /items` de
   siempre sobre la opción normal. Una cuenta multi-origen (`seller_warehouse`) falla con un mensaje claro.

@@ -598,6 +598,17 @@ test('refreshMlItemInSnapshot: una publicación finalizada en ML (closed) sale d
   assert.equal((result.fullML || []).length, 0);
 });
 
+test('dropGoneMlRows: la inactiva sale solo si otra publicación vende su SKU; cerrada siempre; pausada nunca', () => {
+  const rows = [
+    { itemId: 'OLD', variationId: '1', sku: 'A', status: 'inactive' },
+    { itemId: 'NEW', variationId: null, sku: 'A', status: 'active' },
+    { itemId: 'MOD', variationId: null, sku: 'B', status: 'inactive' },
+    { itemId: 'CLO', variationId: null, sku: 'C', status: 'closed' },
+    { itemId: 'PAU', variationId: null, sku: 'D', status: 'paused' },
+  ];
+  assert.deepEqual(conflictsService.dropGoneMlRows(rows).map((r) => r.itemId), ['NEW', 'MOD', 'PAU']);
+});
+
 // ─── Historial de los dos canales: el diff del refresh registra lo que hizo la plataforma ────
 
 /** Ítem MLA1 con sus dos variaciones (10 y 11), con el stock que se le pase. */

@@ -6,7 +6,7 @@ import { test, before, after, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 
-const state = { plans: [], planUpdates: [], tasks: [], tnStock: [], quoted: [], jobs: [], edits: {}, catalog: null, refreshed: 0, persisted: [], persistResult: { ml: true, tn: true }, tnPatches: [] };
+const state = { mlItems: {}, mlClosed: [], mlCloseFails: false, refreshedItems: [], plans: [], planUpdates: [], tasks: [], tnStock: [], quoted: [], jobs: [], edits: {}, catalog: null, refreshed: 0, persisted: [], persistResult: { ml: true, tn: true }, tnPatches: [] };
 
 let server, baseUrl;
 
@@ -16,8 +16,20 @@ before(async () => {
       getCatalogRows: async () => state.catalog,
       refreshAnalysis: async () => { state.refreshed++; },
       patchTnSku: async (...a) => { state.tnPatches.push(a); },
+      refreshMlItemInSnapshot: async (_t, id) => { state.refreshedItems.push(id); },
     },
   });
+  mock.module('../src/lib/mercadolibre.js', {
+    exports: {
+      getItem: async (_t, id) => state.mlItems[id] ?? null,
+      updateItem: async (_t, id, body) => {
+        if (state.mlCloseFails) throw new Error('item.status.invalid');
+        state.mlClosed.push([id, body.status]);
+        return {};
+      },
+    },
+  });
+  mock.module('../src/store.js', { exports: { getMlToken: async () => 'tok' } });
   mock.module('../src/services/syncService.js', {
     exports: {
       isFullOptionSale: async () => null,
@@ -152,23 +164,17 @@ test('GET /:key/full-plan devuelve la publicación con la reserva sugerida', asy
   const v = r.publications[0].variants.find((x) => x.sku === 'LED-RAY');
   assert.equal(v.suggestedReserve, 2, 'sin ventas: la mitad de 4');
   assert.equal(v.fullSku, 'LED-RAY-FULL');
-  assert.equal(r.publications[0].variants.find((x) => !x.sku).blocked, 'Sin SKU');
+  assert.match(v.blocked, /clásica/i, 'una clásica no se pasa a Full: hay que migrarla en ML');
   assert.equal((await fetch(baseUrl + '/nada/full-plan')).status, 404);
 });
 
-test('POST /:key/full encola el job; 400 si se elige una variante sin SKU', async () => {
+test('POST /:key/full: una clásica da 400 y no encola nada (nunca se duplica)', async () => {
   const key = encodeURIComponent('ml:MLA1');
-  const ok = await post(`/${key}/full`, { publicationId: 'MLA1', variants: [{ itemId: 'MLA1', variationId: '1', full: true, reserve: 3 }] });
-  assert.equal(ok.status, 202);
-  assert.ok((await ok.json()).jobId);
-  assert.equal(state.jobs.length, 1);
-  assert.equal(state.jobs[0].kind, 'full');
-  const payload = JSON.parse(state.jobs[0].payloadJson);
-  assert.equal(payload.variants.find((v) => v.sku === 'LED-RAY').reserve, 3);
-
-  const bad = await post(`/${key}/full`, { publicationId: 'MLA1', variants: [{ itemId: 'MLA1', variationId: '2', full: true }] });
+  const before = state.jobs.length;
+  const bad = await post(`/${key}/full`, { publicationId: 'MLA1', variants: [{ itemId: 'MLA1', variationId: '1', full: true, reserve: 3 }] });
   assert.equal(bad.status, 400);
-  assert.match((await bad.json()).error, /sin sku/i);
+  assert.match((await bad.json()).error, /clásica/i);
+  assert.equal(state.jobs.length, before);
 });
 
 test('POST /:key/full-quote cotiza las variantes elegidas con su precio de hoy y las ventas por día', async () => {
@@ -276,4 +282,61 @@ test('envío a Full por opción de venta: el detalle trae el plan, la vista prev
   assert.equal(again.status, 400, 'no se registra dos veces');
   const edit = await fetch(`${baseUrl}/${key}/full-plans/1`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ units: 3 }) });
   assert.equal(edit.status, 409, 'enviado: las unidades ya no se cambian');
+});
+
+/** Producto con dos opciones de venta (Aura) y un plan de Full sobre la original. */
+function auraWithPlan(status) {
+  state.catalog = {
+    mlConnected: true, tnConnected: true, at: 1,
+    mlRows: [
+      { itemId: 'MLA1', variationId: null, title: 'Aura Beige', sku: 'AURA-BEIGE', stock: 19, format: 'up', familyName: 'Aura', domainId: 'D', upId: 'U1' },
+      { itemId: 'MLA9', variationId: null, title: 'Aura Beige', sku: 'AURA-BEIGE', stock: 19, format: 'up', familyName: 'Aura', domainId: 'D', upId: 'U1' },
+    ],
+    tnRows: [{ productId: 7, variantId: 70, productName: 'Aura', sku: 'AURA-BEIGE', stock: 19 }],
+  };
+  state.plans = [{ id: 1, sku: 'AURA-BEIGE', upId: 'U1', fullItemId: 'MLA1', normalItemId: 'MLA9', units: 9, status, needsConfirm: false }];
+  state.mlItems = { MLA9: { id: 'MLA9', status: 'active', user_product_id: 'U1', shipping: { logistic_type: 'xd_drop_off' } } };
+  state.mlClosed = [];
+  state.mlCloseFails = false;
+  state.refreshedItems = [];
+  state.planUpdates = [];
+}
+const cancelUrl = (id = 1) => `/${encodeURIComponent('ml:MLA1')}/full-plans/${id}/cancel`;
+
+test('POST /full-plans/:id/cancel: planeado → finaliza la opción de venta agregada y cancela el plan', async () => {
+  auraWithPlan('planned');
+  const r = await post(cancelUrl(), {});
+  assert.equal(r.status, 200);
+  const body = await r.json();
+  assert.equal(body.closedItemId, 'MLA9');
+  assert.equal(body.plan.status, 'cancelled');
+  assert.deepEqual(state.mlClosed, [['MLA9', 'closed']], 'solo la opción nueva, nunca la original');
+  assert.deepEqual(state.refreshedItems, ['MLA9']);
+});
+
+test('POST /full-plans/:id/cancel: si ML no la finaliza, 502 y el plan sigue planeado', async () => {
+  auraWithPlan('planned');
+  state.mlCloseFails = true;
+  const r = await post(cancelUrl(), {});
+  assert.equal(r.status, 502);
+  assert.match((await r.json()).error, /no se canceló nada/i);
+  assert.equal(state.plans[0].status, 'planned');
+  assert.deepEqual(state.planUpdates, []);
+});
+
+test('POST /full-plans/:id/cancel: enviado → cancela el plan sin tocar ML; activo → 409; ajeno → 404', async () => {
+  auraWithPlan('sent');
+  const sent = await post(cancelUrl(), {});
+  assert.equal(sent.status, 200);
+  assert.equal(state.plans[0].status, 'cancelled');
+  assert.deepEqual(state.mlClosed, []);
+
+  auraWithPlan('active');
+  const active = await post(cancelUrl(), {});
+  assert.equal(active.status, 409);
+  assert.deepEqual(state.mlClosed, []);
+
+  auraWithPlan('planned');
+  assert.equal((await post(cancelUrl(99), {})).status, 404);
+  assert.deepEqual(state.mlClosed, []);
 });
