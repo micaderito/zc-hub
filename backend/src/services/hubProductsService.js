@@ -16,7 +16,7 @@
 /** Estados de un producto del hub, del más urgente al más tranquilo (también es el orden de la lista). */
 export const HUB_STATUSES = ['orphan', 'duplicate', 'desync', 'only_ml', 'only_tn', 'linked', 'full'];
 
-import { isFullRow, fullBaseSku } from '../lib/mlFull.js';
+import { isFullRow, fullBaseSku, isPendingFullOptionRow } from '../lib/mlFull.js';
 
 const mlNode = (row) => `ml:${row.itemId}`;
 const tnNode = (row) => `tn:${row.productId}`;
@@ -96,7 +96,7 @@ function buildVariantRows(mlRows, tnRows, globalMlCountBySku = null) {
   for (const r of mlRows) {
     // Publi Full: stock propio, sin par en TN a propósito (ver lib/mlFull.js).
     if (isFullRow(r)) {
-      out.push({ sku: r.sku || null, ml: r, tn: null, duplicate: false, full: true });
+      out.push({ sku: r.sku || null, ml: r, tn: null, duplicate: false, full: true, ...(isPendingFullOptionRow(r) ? { fullPending: true } : {}) });
       continue;
     }
     // Otra opción de venta del mismo User Product que ML todavía no marcó como Full: comparte SKU y
@@ -293,7 +293,11 @@ export function buildHubProducts({ mlRows = [], tnRows = [] } = {}) {
     // Publi Full: todas sus filas son Full (stock propio, no sincroniza).
     for (const pub of mlPubs) {
       const own = g.mlRows.filter((r) => r.itemId === pub.itemId);
-      if (own.length && own.every(isFullRow)) pub.full = true;
+      if (own.length && own.every(isFullRow)) {
+        pub.full = true;
+        // Opción Full que ML todavía no activó: vende con tu stock y sincroniza con TN.
+        if (own.every(isPendingFullOptionRow)) pub.fullPending = true;
+      }
     }
     const fullRows = g.mlRows.filter(isFullRow);
     const ownMlRows = g.mlRows.filter((r) => !isFullRow(r));

@@ -57,6 +57,14 @@ export function isFullRow(row) {
   return !!row && (isFullSku(row.sku) || row.fullOption === true || row.fullLeftover === true);
 }
 
+/**
+ * Opción de venta Full que ML todavía no activó (sin stock en su depósito ni logística Full): vende
+ * con envío propio del stock compartido, así que sus ventas siguen descontando TN.
+ */
+export function isPendingFullOptionRow(row) {
+  return isFullOptionRow(row) && row.fullActive !== true && row.fulfillment !== true;
+}
+
 /** true si la fila es la opción de venta Full de un User Product compartido (no una `-FULL`). */
 export function isFullOptionRow(row) {
   return !!row && row.fullOption === true && !isFullSku(row.sku);

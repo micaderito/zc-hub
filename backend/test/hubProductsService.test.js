@@ -179,6 +179,20 @@ test('dos opciones de venta del mismo User Product (comparten SKU) no son SKU re
   assert.equal(g.rows.filter((r) => r.full).length, 2);
 });
 
+test('opción Full que ML todavía no activó: sigue sincronizando (fullPending); con la mercadería en Full, ya no', () => {
+  const up = (id, sku, extra = {}) => ml(id, null, sku, { format: 'up', familyName: 'Agenda Aura', domainId: 'MLA-AGENDAS', upId: 'U1', ...extra });
+  const tnRows = [tn(10, 1, 'AURA-BEIGE')];
+  let [g] = buildHubProducts({ mlRows: [up('MLA1', 'AURA-BEIGE'), up('MLA3', 'AURA-BEIGE', { fullOption: true })], tnRows });
+  assert.equal(g.rows.find((r) => r.full).fullPending, true);
+  assert.equal(g.ml.find((p) => p.itemId === 'MLA3').fullPending, true);
+  [g] = buildHubProducts({ mlRows: [up('MLA1', 'AURA-BEIGE'), up('MLA3', 'AURA-BEIGE', { fullOption: true, fullActive: true })], tnRows });
+  assert.equal(g.rows.find((r) => r.full).fullPending, undefined);
+  assert.equal(g.ml.find((p) => p.itemId === 'MLA3').fullPending, undefined);
+  // Una publi -FULL (modelo viejo) nunca es "pendiente": tiene su propio stock.
+  [g] = buildHubProducts({ mlRows: [up('MLA1', 'AURA-BEIGE'), ml('MLA5', null, 'AURA-BEIGE-FULL')], tnRows });
+  assert.equal(g.rows.find((r) => r.full)?.fullPending, undefined);
+});
+
 test('opciones de venta del mismo User Product: un solo producto, la segunda como misma opción (no "solo ML")', () => {
   const groups = buildHubProducts({
     mlRows: [

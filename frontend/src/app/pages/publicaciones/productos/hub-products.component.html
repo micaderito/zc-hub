@@ -169,7 +169,7 @@
             } @else if (r.full) {
               <div class="ph-side missing">
                 <span class="ph-chl tn">TN</span>
-                <span class="ph-n"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Publi Full: no se sincroniza con TN</span>
+                <span class="ph-n"><i class="ti ti-building-warehouse" aria-hidden="true"></i> {{ r.fullPending ? 'Opción Full: sincroniza con TN hasta que ML reciba la mercadería' : 'Publi Full: no se sincroniza con TN' }}</span>
               </div>
             } @else {
               <div class="ph-side missing">
@@ -193,7 +193,7 @@
               <span class="ph-chl ml">ML-{{ i + 1 }}</span>
               <span class="ph-pub-main">
                 <b>{{ p.title }}</b>
-                @if (p.full) { <span class="hp-full"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Full · no sincroniza</span> }
+                @if (p.full) { <span class="hp-full"><i class="ti ti-building-warehouse" aria-hidden="true"></i> {{ p.fullPending ? 'Full · todavía sincroniza' : 'Full · no sincroniza' }}</span> }
                 <span>{{ p.itemId }} · {{ formatLabel(p) }}@if (p.soldQuantity) { · {{ p.soldQuantity }} vendidos }@if (p.status && p.status !== 'active') { · <span class="hp-paused">{{ mlStatusLabel(p.status) }}</span> }</span>
               </span>
               <a [href]="mlUrl(p.itemId)" target="_blank" rel="noopener" aria-label="Ver en Mercado Libre"><i class="ti ti-external-link"></i></a>
@@ -336,7 +336,11 @@
                     <span class="hp-pub-title" [title]="p.title">{{ p.title }}</span>
                     <span class="hp-pub-sub">
                       @if (p.full) {
-                        <span class="hp-full" title="Su stock es propio (reserva o depósito de ML) y no se sincroniza con Tienda Nube"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Full · no sincroniza</span>
+                        @if (p.fullPending) {
+                          <span class="hp-full" title="Opción Full · todavía vende con tu stock y sincroniza con TN hasta que Mercado Libre reciba la mercadería"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Full · todavía sincroniza</span>
+                        } @else {
+                          <span class="hp-full" title="Su stock es propio (reserva o depósito de ML) y no se sincroniza con Tienda Nube"><i class="ti ti-building-warehouse" aria-hidden="true"></i> Full · no sincroniza</span>
+                        }
                       }
                       <code>{{ p.itemId }}</code>
                       <span>{{ formatLabel(p) }}</span>
@@ -410,7 +414,9 @@
                       </td>
                     }
                     <td class="bridge cell-wide">
-                      @if (r.full) {
+                      @if (r.fullPending) {
+                        <span class="hp-bridge ok" title="Opción Full · todavía vende con tu stock y sincroniza con TN hasta que Mercado Libre reciba la mercadería"><i class="ti ti-building-warehouse"></i></span><span class="hp-bridge-txt">Full · todavía sincroniza</span>
+                      } @else if (r.full) {
                         <span class="hp-bridge off" title="Publi Full: stock propio, no se sincroniza"><i class="ti ti-building-warehouse"></i></span><span class="hp-bridge-txt">Full · no sincroniza</span>
                       } @else if (r.ml && r.tn) {
                         <span class="hp-bridge ok" title="Vinculadas por SKU"><i class="ti ti-link"></i></span><span class="hp-bridge-txt">Vinculadas por SKU</span>
@@ -427,7 +433,7 @@
                       <td class="num" data-label="Stock TN" [class.diff]="stockDiffers(r)">{{ t.stock }}</td>
                     } @else if (r.full) {
                       <td class="cell-wide ch-tn" colspan="3" data-label="Tienda Nube">
-                        <span class="muted">Publi Full: su stock no se sincroniza con TN</span>
+                        <span class="muted">{{ r.fullPending ? 'Opción Full: comparte el stock y sincroniza con TN hasta que ML reciba la mercadería' : 'Publi Full: su stock no se sincroniza con TN' }}</span>
                       </td>
                     } @else {
                       <td class="cell-wide ch-tn" colspan="3" data-label="Tienda Nube">

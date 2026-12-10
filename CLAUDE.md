@@ -1711,6 +1711,12 @@ adapta en vez de pelearlo:
 - **Ventas**: una venta de la opción Full se clasifica por el ENVÍO (`isFullOptionSale`,
   `orderShipmentLogistic`, memo por envío): `fulfillment` no toca TN, envío propio sí (antes de que ML
   reciba la mercadería vende del mismo stock). Igual en el espejo de cancelación y en devoluciones.
+- **"Todavía sincroniza"** (2026-12-09): hasta que ML recibe la mercadería la opción Full vende con envío
+  propio del stock compartido y sus ventas descuentan TN (`isFullOptionSale`), pero Publicaciones decía
+  "Full · no sincroniza". `applySharedUpLocations` marca `fullActive` en las filas del User Product
+  recién cuando aparece `meli_facility` (y lo saca si no está); `isPendingFullOptionRow` (sin
+  `fullActive` ni logística `fulfillment`) da `fullPending` en la fila y la publicación del grupo, y la
+  UI dice "Full · todavía sincroniza".
 - **Stock con Full activo**: el User Product tiene ubicaciones `meli_facility` (Full, no editable) y
   `selling_address` (lo propio). `applySharedUpLocations` (crawl y refresh) pone en la fila normal lo
   propio y en la Full lo de ML; la Cola ML (`readOwnUpStock`/`writeOwnUpStock`) y el espejo
