@@ -1687,6 +1687,11 @@ adapta en vez de pelearlo:
   `findItemIdsByUserProduct`) → `plan:<sku>` (guarda en `ml_full_plans` cuántas unidades se mandan y el
   precio Full, `full_price`). No se renombra ni se toca stock: la usuaria carga TODO su stock en la
   publicación y la original es la que manda a Full desde ML.
+  **Ficha migrada desde una clásica** (2026-12-09): en esas, ML rechaza la opción nueva con *"The attributes
+  [seller_package_height, …] are all required"*. `addOption` reintenta una vez mandando las medidas de la
+  original (`packageAttrsOf`: sus `SELLER_PACKAGE_*` o `shipping.dimensions`); si no tiene las cuatro, el
+  paso falla pidiendo cargarlas en ML. El aviso de `UNITS_PER_PACKAGE` que viene en el mismo error es solo
+  una advertencia. Sin verificar todavía contra ML real que con eso la acepte.
   **El precio Full se pone recién cuando ML recibe la mercadería** (2026-12-08): ponerlo al crear la opción
   dejaba a la original vendiendo con envío propio al precio de Full (Aura a $54.100 mientras tanto).
   `checkFullActivations` lo encola por la Cola ML (`applyPlanFullPrice`, una vez, `price_applied_at`) al

@@ -1,7 +1,7 @@
 /** "Pasar a Full": sugerencia de reparto, armado del pedido y los pasos del job. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildOptionBody, suggestReserve, salesShare, planFullSetup, buildFullSetupPayload, fullSetupUnits, buildCopyBody, runFullSetup, fullReserves, planFullMove, planFullSent, planFullSplit, applyFullWrites } from '../src/services/mlFullSetup.js';
+import { buildOptionBody, packageAttrsOf, suggestReserve, salesShare, planFullSetup, buildFullSetupPayload, fullSetupUnits, buildCopyBody, runFullSetup, fullReserves, planFullMove, planFullSent, planFullSplit, applyFullWrites } from '../src/services/mlFullSetup.js';
 import { buildHubProducts } from '../src/services/hubProductsService.js';
 
 test('suggestReserve: por la parte de ventas, mitad sin datos, al menos 1 de cada lado', () => {
@@ -216,7 +216,12 @@ function optionDeps(over = {}) {
     ml: {
       getItem: async (_t, id) => over.items?.[id] ?? item,
       findItemIdsByUserProduct: async () => ['MLA1', ...(over.closed ? [over.closed] : []), ...(over.existing ? [over.existing] : [])],
-      addUserProductItem: async (_t, up, body) => { if (over.addFails) throw new Error('ML 400'); calls.added.push([up, body]); return { id: 'MLA9' }; },
+      addUserProductItem: async (_t, up, body) => {
+        if (over.addFails) throw new Error('ML 400');
+        calls.added.push([up, body]);
+        if (over.needsPackage && !body.attributes) throw new Error('Attribute [UNITS_PER_PACKAGE] ignored because it is not modifiable.; The attributes [seller_package_height, seller_package_width, seller_package_length, seller_package_weight] are all required');
+        return { id: 'MLA9' };
+      },
       getItemDescription: async () => 'Descripción',
       setItemDescription: async (_t, id, text) => calls.desc.push([id, text]),
       updateItemSku: async (_t, id, sku) => { calls.skus.push([id, sku]); return true; },
@@ -241,6 +246,56 @@ test('buildOptionBody: solo lo de cada opción (sin título, atributos, fotos ni
   assert.deepEqual(Object.keys(body).sort(), ['buying_mode', 'category_id', 'currency_id', 'listing_type_id', 'price', 'sale_terms', 'shipping']);
   assert.deepEqual(body.sale_terms, [{ id: 'WARRANTY_TYPE', value_id: '1' }, { id: 'WARRANTY_TIME', value_name: '30 días' }]);
   assert.deepEqual(body.shipping, { mode: 'me2', free_shipping: true }, 'sin local_pick_up: ML lo rechaza en una opción de venta');
+});
+
+test('packageAttrsOf: medidas del paquete de los atributos o de shipping.dimensions', () => {
+  assert.deepEqual(packageAttrsOf({ attributes: [
+    { id: 'SELLER_PACKAGE_HEIGHT', value_name: '2.5 cm', value_struct: { number: 2.5, unit: 'cm' } },
+    { id: 'SELLER_PACKAGE_WIDTH', value_name: '15 cm' },
+    { id: 'SELLER_PACKAGE_LENGTH', value_name: '21 cm' },
+    { id: 'SELLER_PACKAGE_WEIGHT', value_name: '300 g' },
+  ] }), [
+    { id: 'SELLER_PACKAGE_HEIGHT', value_name: '3 cm' },
+    { id: 'SELLER_PACKAGE_WIDTH', value_name: '15 cm' },
+    { id: 'SELLER_PACKAGE_LENGTH', value_name: '21 cm' },
+    { id: 'SELLER_PACKAGE_WEIGHT', value_name: '300 g' },
+  ]);
+  assert.deepEqual(packageAttrsOf({ shipping: { dimensions: '3x15x21,300' } }).map((a) => a.value_name), ['3 cm', '15 cm', '21 cm', '300 g']);
+  assert.equal(packageAttrsOf({ attributes: [{ id: 'SELLER_PACKAGE_HEIGHT', value_name: '3 cm' }] }), null, 'sin las cuatro no se manda nada');
+  const kg = packageAttrsOf({ attributes: [
+    { id: 'SELLER_PACKAGE_HEIGHT', value_name: '30 mm' },
+    { id: 'SELLER_PACKAGE_WIDTH', value_name: '15 cm' },
+    { id: 'SELLER_PACKAGE_LENGTH', value_name: '21 cm' },
+    { id: 'SELLER_PACKAGE_WEIGHT', value_name: '0.3 kg', value_struct: { number: 0.3, unit: 'kg' } },
+  ] });
+  assert.deepEqual(kg.map((a) => a.value_name), ['3 cm', '15 cm', '21 cm', '300 g'], 'se pasa a cm y g antes de redondear');
+  const miles = packageAttrsOf({ attributes: [
+    { id: 'SELLER_PACKAGE_HEIGHT', value_name: '3 cm' }, { id: 'SELLER_PACKAGE_WIDTH', value_name: '15 cm' },
+    { id: 'SELLER_PACKAGE_LENGTH', value_name: '21 cm' }, { id: 'SELLER_PACKAGE_WEIGHT', value_name: '1.500 g' },
+  ] });
+  assert.equal(miles[3].value_name, '1500 g', 'el punto es separador de miles');
+});
+
+test('runFullSetup (opción de venta): si ML pide las medidas del paquete, reintenta con las de la original', async () => {
+  const { deps, calls } = optionDeps({ needsPackage: true, items: { MLA1: {
+    id: 'MLA1', user_product_id: 'U1', category_id: 'C', price: 100, listing_type_id: 'gold_special', shipping: { mode: 'me2', dimensions: '3x15x21,300' }, attributes: [],
+  } } });
+  const reports = [];
+  const res = await runFullSetup(optionPayload(4), { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r.status]) }, deps);
+  assert.deepEqual(res, { ok: 2, total: 2 });
+  assert.equal(calls.added.length, 2);
+  assert.equal(calls.added[0][1].attributes, undefined, 'el primer intento va sin atributos');
+  assert.deepEqual(calls.added[1][1].attributes.map((a) => a.id), ['SELLER_PACKAGE_HEIGHT', 'SELLER_PACKAGE_WIDTH', 'SELLER_PACKAGE_LENGTH', 'SELLER_PACKAGE_WEIGHT']);
+});
+
+test('runFullSetup (opción de venta): sin medidas en la original, error claro y no se anota nada', async () => {
+  const { deps, calls } = optionDeps({ needsPackage: true });
+  const reports = [];
+  const res = await runFullSetup(optionPayload(4), { token: 't', done: new Set(), report: async (k, r) => reports.push([k, r.status, r.detail]) }, deps);
+  assert.equal(res.ok, 0);
+  assert.equal(calls.added.length, 1);
+  assert.equal(calls.plans.length, 0);
+  assert.match(reports[0][2], /medidas del paquete/);
 });
 
 test('runFullSetup (opción de venta): agrega la opción al mismo producto, anota las unidades y no renombra ni toca stock', async () => {

@@ -50,6 +50,23 @@ export class FullPlansComponent {
     return 'Cancelado';
   }
 
+  /**
+   * El precio Full que se eligió en el asistente y en qué quedó: se pone en la opción Full recién
+   * cuando ML recibe la mercadería (antes la original vende con envío propio). `null` sin precio.
+   */
+  priceNote(p: HubFullPlan): string | null {
+    if (!(Number(p.fullPrice) > 0) || p.status === 'cancelled') return null;
+    const price = this.money(p.fullPrice!);
+    if (p.priceAppliedAt) return `Precio Full ${price}: aplicado cuando Mercado Libre recibió la mercadería.`;
+    const same = Number(p.fullItemPrice) > 0 && Math.round(Number(p.fullItemPrice)) === Math.round(Number(p.fullPrice));
+    const today = Number(p.fullItemPrice) > 0 ? ` (hoy ${this.money(p.fullItemPrice!)}${same ? ', ya está así' : ''})` : '';
+    return `Precio Full elegido ${price}${today}: se pone cuando Mercado Libre reciba la mercadería.`;
+  }
+
+  private money(n: number): string {
+    return '$' + Math.round(n).toLocaleString('es-AR');
+  }
+
   async setUnits(p: HubFullPlan, raw: string | number): Promise<void> {
     const units = Math.max(0, Math.floor(Number(raw) || 0));
     if (units === p.units) return;
