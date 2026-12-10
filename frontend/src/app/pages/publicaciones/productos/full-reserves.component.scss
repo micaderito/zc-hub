@@ -33,6 +33,7 @@
 }
 .fr-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .fr-marked { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--surface-2); color: var(--text-2); }
+.fr-price { grid-column: 1 / -1; margin: 0; font-size: 11.5px; color: var(--text-2); display: flex; gap: 4px; }
 .fr-warn { grid-column: 1 / -1; margin: 0; font-size: 11.5px; color: var(--warn); display: flex; gap: 4px; }
 
 // Diálogo "Mandé unidades a Full"

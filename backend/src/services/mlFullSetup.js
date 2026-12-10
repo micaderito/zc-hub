@@ -487,6 +487,81 @@ export function buildOptionBody(item) {
   return body;
 }
 
+const PACKAGE_ATTRS = [
+  ['SELLER_PACKAGE_HEIGHT', 'cm'],
+  ['SELLER_PACKAGE_WIDTH', 'cm'],
+  ['SELLER_PACKAGE_LENGTH', 'cm'],
+  ['SELLER_PACKAGE_WEIGHT', 'g'],
+];
+
+/**
+ * Medidas del paquete de la publicación original, como atributos para `POST /user-products/{id}/items`.
+ * Salen de sus `SELLER_PACKAGE_*` y, si faltan, de `shipping.dimensions` ("alto x ancho x largo,peso"
+ * en cm y g). `null` si no están las cuatro.
+ */
+export function packageAttrsOf(item) {
+  const byId = new Map((item?.attributes || []).map((a) => [a?.id, a]));
+  const dims = String(item?.shipping?.dimensions || '').match(/^\s*([\d.]+)\s*x\s*([\d.]+)\s*x\s*([\d.]+)\s*,\s*([\d.]+)\s*$/i);
+  const fromDims = dims ? [dims[1], dims[2], dims[3], dims[4]] : [];
+  const out = [];
+  PACKAGE_ATTRS.forEach(([id, unit], i) => {
+    const a = byId.get(id);
+    const num = toBaseUnit(a, unit);
+    if (num > 0) {
+      out.push({ id, value_name: `${Math.ceil(num)} ${unit}` });
+      return;
+    }
+    const n = Number(fromDims[i]);
+    if (n > 0) out.push({ id, value_name: `${Math.ceil(n)} ${unit}` });
+  });
+  return out.length === PACKAGE_ATTRS.length ? out : null;
+}
+
+/** Factor a cm / g desde la unidad que trae ML. */
+const UNIT_FACTOR = { cm: 1, mm: 0.1, m: 100, g: 1, kg: 1000 };
+
+/**
+ * Valor de un atributo de medida pasado a `base` (cm o g), sin redondear: `0.3 kg` → 300. Lee
+ * `value_struct` y, si no está, `value_name` ("1.500 g", "2,5 cm"). `NaN` si no hay número.
+ */
+function toBaseUnit(a, base) {
+  if (!a) return NaN;
+  let num = Number(a.value_struct?.number);
+  let unit = a.value_struct?.unit;
+  if (!(num > 0)) {
+    const m = String(a.value_name ?? '').trim().match(/^([\d.,]+)\s*([a-z]*)/i);
+    if (!m) return NaN;
+    // "1.500" = mil quinientos (separador de miles); la coma es la decimal.
+    const raw = /^\d{1,3}(\.\d{3})+(,\d+)?$/.test(m[1]) ? m[1].replace(/\./g, '') : m[1];
+    num = Number(raw.replace(',', '.'));
+    unit = m[2];
+  }
+  const factor = UNIT_FACTOR[String(unit || base).toLowerCase()];
+  return factor ? num * factor : NaN;
+}
+
+/** ML pide las medidas del paquete en la opción nueva (fichas que vienen de migrar una clásica). */
+const needsPackageAttrs = (e) => /seller_package/i.test(String(e?.message || ''));
+
+/**
+ * Agrega la opción de venta. Primero sin atributos (lo normal: los hereda del User Product). Si ML
+ * contesta que faltan las medidas del paquete —pasa con fichas creadas al migrar una clásica desde ML
+ * (2026-12-09)— reintenta mandando las de la original.
+ */
+async function addOption(deps, token, upId, original) {
+  const body = buildOptionBody(original);
+  try {
+    return await deps.ml.addUserProductItem(token, upId, body);
+  } catch (e) {
+    if (!needsPackageAttrs(e)) throw e;
+    const pkg = packageAttrsOf(original);
+    if (!pkg) {
+      throw new Error(`Mercado Libre pide las medidas del paquete (alto, ancho, largo y peso) y la publicación ${original.id} no las tiene cargadas. Cargalas en Mercado Libre y volvé a intentar.`);
+    }
+    return deps.ml.addUserProductItem(token, upId, { ...body, attributes: pkg });
+  }
+}
+
 const ML_TASK_MAX_ATTEMPTS = 5; // mismo tope que claimNextMlTask
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -571,7 +646,7 @@ export async function runFullSetup(payload, ctx, deps) {
         if (!upId) throw new Error(`La publicación ${v.itemId} no tiene User Product en Mercado Libre.`);
         let id = await existingOption(upId);
         if (!id) {
-          const created = await deps.ml.addUserProductItem(token, upId, buildOptionBody(original));
+          const created = await addOption(deps, token, upId, original);
           id = created?.id;
           if (!id) throw new Error('Mercado Libre no devolvió el id de la opción de venta nueva.');
           if (!descriptions.has(v.itemId)) descriptions.set(v.itemId, await deps.ml.getItemDescription(token, v.itemId).catch(() => null));
