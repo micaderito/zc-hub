@@ -387,14 +387,39 @@ export async function applySharedUpLocations(rows, onlyUp = null, deps = {}) {
   const token = deps.token ?? await getMlToken();
   if (!token) return;
   const getStock = deps.getUserProductStock ?? ml.getUserProductStock;
+  // La foto anterior se lee solo si hace falta (es el snapshot entero: egress).
+  let prevRows = deps.previousRows ?? null;
+  const previousMlRows = async () => {
+    if (!prevRows) prevRows = (await loadSnapshot().catch(() => null))?.data?.mlRows || [];
+    return prevRows;
+  };
   for (const up of ups) {
     const stock = await getStock(token, up).catch(() => null);
-    if (!stock || !hasFullStockLocation(stock.locations)) continue;
+    if (!stock) {
+      // ML no contestó (429, 5xx): no es información sobre Full. Se conserva lo que decía la foto, si
+      // no una opción ya activa volvería a mostrarse como "todavía sincroniza".
+      const prev = await previousMlRows();
+      for (const r of rows) {
+        if (r.upId !== up) continue;
+        const old = prev.find((p) => p.itemId === r.itemId && (p.variationId ?? null) === (r.variationId ?? null));
+        if (old?.fullActive) r.fullActive = true;
+      }
+      continue;
+    }
+    if (!hasFullStockLocation(stock.locations)) {
+      // Todavía sin mercadería en Full: las opciones comparten el stock y la Full sigue sincronizando.
+      for (const r of rows) if (r.upId === up) delete r.fullActive;
+      continue;
+    }
     const own = locationQty(stock.locations, 'selling_address') ?? 0;
     const full = locationQty(stock.locations, 'meli_facility') ?? 0;
     const upRows = rows.filter((r) => r.upId === up);
     markFullOptions(upRows, await fullPlanItemIds());
-    for (const r of upRows) r.stock = r.fullOption ? full : own;
+    for (const r of upRows) {
+      r.stock = r.fullOption ? full : own;
+      // ML ya tiene la mercadería: recién acá la opción Full deja de sincronizar con TN.
+      r.fullActive = true;
+    }
   }
 }
 
@@ -1132,7 +1157,7 @@ export async function refreshMlItemInSnapshot(accessToken, itemId) {
     const others = (snap?.data?.mlRows || []).filter((r) => r.upId === upId && r.itemId !== itemId);
     if (others.length) {
       const all = [...others.map((r) => ({ ...r })), ...newRows];
-      await applySharedUpLocations(all, upId, { token: accessToken }).catch((e) => console.warn('[Full] stock por ubicación de %s: %s', upId, e.message));
+      await applySharedUpLocations(all, upId, { token: accessToken, previousRows: snap?.data?.mlRows || [] }).catch((e) => console.warn('[Full] stock por ubicación de %s: %s', upId, e.message));
     }
   }
   let changes = [];
