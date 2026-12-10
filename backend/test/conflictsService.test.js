@@ -1134,3 +1134,29 @@ test('crawl: sin foto anterior, un crawl incompleto guarda lo que llegó', async
   assert.equal(result.summary.totalML, 1);
   assert.equal(result.mlStaleItems, 1);
 });
+
+test('applySharedUpLocations: marca fullActive recién cuando ML tiene stock en Full, y lo saca si ya no', async () => {
+  const rows = () => [
+    { itemId: 'MLA1', sku: 'AURA', upId: 'U1', stock: 10 },
+    { itemId: 'MLA3', sku: 'AURA', upId: 'U1', stock: 10, fullOption: true, fullActive: true },
+  ];
+  const before = rows();
+  await conflictsService.applySharedUpLocations(before, 'U1', { token: 't', getUserProductStock: async () => ({ locations: [{ type: 'selling_address', quantity: 10 }] }) });
+  assert.ok(before.every((r) => r.fullActive === undefined), 'sin meli_facility: todavía no es Full');
+  assert.equal(before[1].stock, 10);
+
+  const after = rows();
+  await conflictsService.applySharedUpLocations(after, 'U1', { token: 't', getUserProductStock: async () => ({ locations: [{ type: 'selling_address', quantity: 4 }, { type: 'meli_facility', quantity: 6 }] }) });
+  assert.ok(after.every((r) => r.fullActive === true));
+  assert.equal(after.find((r) => r.itemId === 'MLA1').stock, 4);
+});
+
+test('applySharedUpLocations: si ML no contesta el stock, conserva fullActive de la foto anterior', async () => {
+  const rows = [
+    { itemId: 'MLA1', sku: 'AURA', upId: 'U1', stock: 10 },
+    { itemId: 'MLA3', sku: 'AURA', upId: 'U1', stock: 6, fullOption: true },
+  ];
+  const previousRows = [{ itemId: 'MLA1', upId: 'U1', fullActive: true }, { itemId: 'MLA3', upId: 'U1', fullOption: true, fullActive: true }];
+  await conflictsService.applySharedUpLocations(rows, 'U1', { token: 't', previousRows, getUserProductStock: async () => null });
+  assert.ok(rows.every((r) => r.fullActive === true));
+});

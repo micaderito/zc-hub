@@ -62,6 +62,8 @@ export interface HubMlPublication {
   variantCount: number;
   /** Publicación de Full: stock propio, no se sincroniza con TN ni se edita desde el hub. */
   full?: boolean;
+  /** Opción de venta Full que ML todavía no activó: vende con tu stock y sincroniza con TN. */
+  fullPending?: boolean;
 }
 
 export interface HubTnPublication {
@@ -107,6 +109,8 @@ export interface HubVariantRow {
   duplicate: boolean;
   /** Publi Full de ML: tiene su propio stock y no se vincula con TN. */
   full?: boolean;
+  /** Opción de venta Full que ML todavía no activó: vende con tu stock y sincroniza con TN. */
+  fullPending?: boolean;
 }
 
 /**
