@@ -30,6 +30,9 @@
           <div class="fr-num"><small>{{ p.status === 'active' ? 'En Full' : 'Mandaste' }}</small><b>{{ p.status === 'active' && p.fullStock != null ? p.fullStock : (p.sentUnits ?? p.units) }}</b></div>
         }
         <div class="fr-num"><small>{{ p.status === 'active' ? 'Tu stock' : 'Stock hoy' }}</small><b>{{ p.own ?? '—' }}</b></div>
+        @if (priceNote(p); as note) {
+          <p class="fr-price"><i class="ti ti-tag" aria-hidden="true"></i> {{ note }}</p>
+        }
         @if (p.needsConfirm) {
           <p class="fr-warn">
             <i class="ti ti-alert-triangle" aria-hidden="true"></i>
