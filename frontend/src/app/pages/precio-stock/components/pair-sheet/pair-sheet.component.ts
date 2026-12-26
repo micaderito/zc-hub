@@ -1,6 +1,5 @@
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
 import { MlRow, TnRow } from '../../../../core/services/conflicts.service';
 import { SessionService } from '../../../../core/services/session.service';
 import { CurrencyInputDirective } from '../../../../directives/currency-input.directive';
@@ -21,7 +20,7 @@ import { FullPlanInfo } from '../../../../core/services/hub-products.service';
 @Component({
   selector: 'zc-pair-sheet',
   standalone: true,
-  imports: [FormsModule, RouterLink, CurrencyInputDirective, BottomSheetComponent, ProductThumbComponent, CanWriteDirective],
+  imports: [FormsModule, CurrencyInputDirective, BottomSheetComponent, ProductThumbComponent, CanWriteDirective],
   styleUrl: './pair-sheet.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -88,9 +87,9 @@ import { FullPlanInfo } from '../../../../core/services/hub-products.service';
       <div class="ps-links">
         <button type="button" (click)="showHistory.emit()"><i class="ti ti-history" aria-hidden="true"></i> Historial de stock y precio<i class="ti ti-chevron-right ps-chev" aria-hidden="true"></i></button>
         @if (sku()) {
-          <a routerLink="/alertas" [queryParams]="{ tab: 'reglas', sku: sku() }" (click)="closed.emit()">
+          <button type="button" (click)="editAlert.emit()">
             <i class="ti ti-bell" [class.on]="hasAlert()" aria-hidden="true"></i> {{ hasAlert() ? 'Alerta de stock configurada' : 'Configurar alerta de stock' }}<i class="ti ti-chevron-right ps-chev" aria-hidden="true"></i>
-          </a>
+          </button>
         }
         @if (fullStock() != null) {
           <button type="button" (click)="editFull.emit()" [disabled]="session.isReadOnly()">
@@ -128,6 +127,7 @@ export class PairSheetComponent implements OnInit {
   readonly updatePrices = output<void>();
   readonly showHistory = output<void>();
   readonly editSupplier = output<void>();
+  readonly editAlert = output<void>();
   readonly editFull = output<void>();
 
   readonly title = computed(() => pairTitle(this.pair()));
