@@ -13,6 +13,8 @@ import {
   setResolutionFromAnalysis,
   addResolution,
   getMlItemBySku,
+  getMlItemsBySku,
+  isFullMlItem,
   getTnVariantBySku,
   getResolvedSkus,
   getSkuByMlItem,
@@ -67,4 +69,32 @@ test('getResolvedSkus incluye SKU de ambos lados sin duplicar los que están en 
   );
   const skus = getResolvedSkus().sort();
   assert.deepEqual(skus, ['PAR', 'SOLO-ML', 'SOLO-TN']);
+});
+
+test('getMlItemsBySku: la normal primero y después las que están en Full, sin importar el orden', () => {
+  const normal = { sku: 'A', itemId: 'MLA1' };
+  const full = [{ sku: 'A-FULL', itemId: 'MLA2', fulfillment: true }, { sku: 'A', itemId: 'MLA3', fulfillment: true }];
+  for (const rows of [[normal, ...full], [...full, normal]]) {
+    setResolutionFromAnalysis(rows, []);
+    assert.deepEqual(getMlItemsBySku('A').map((t) => t.itemId), ['MLA1', 'MLA2', 'MLA3']);
+  }
+  setResolutionFromAnalysis(full, []);
+  assert.deepEqual(getMlItemsBySku('A').map((t) => t.itemId), ['MLA2', 'MLA3']);
+  assert.deepEqual(getMlItemsBySku('NADA'), []);
+});
+
+test('isFullMlItem: también reconoce una publicación en Full sin SKU', () => {
+  setResolutionFromAnalysis([{ sku: null, itemId: 'MLA9', fulfillment: true }, { sku: null, itemId: 'MLA8' }], []);
+  assert.equal(isFullMlItem('MLA9'), true);
+  assert.equal(isFullMlItem('MLA8'), false);
+});
+
+test('addResolution: en Full conserva la marca y no reemplaza a la publicación que sincroniza', () => {
+  const full = { sku: 'VIEJO', itemId: 'MLA5', fulfillment: true };
+  setResolutionFromAnalysis([full], []);
+  addResolution({ sku: 'N', mercadolibre: { itemId: 'MLA5' } });
+  assert.equal(getMlItemBySku('N').full, true);
+  setResolutionFromAnalysis([full, { sku: 'N', itemId: 'MLA6' }], []);
+  addResolution({ sku: 'N', mercadolibre: { itemId: 'MLA5' } });
+  assert.equal(getMlItemBySku('N').itemId, 'MLA6');
 });

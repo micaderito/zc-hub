@@ -44,12 +44,6 @@ describe('ProductHistoryDialogComponent', () => {
   let syncSpy: jasmine.SpyObj<SyncService>;
   let pricingSpy: jasmine.SpyObj<PricingService>;
   let fixture: ComponentFixture<ProductHistoryDialogComponent>;
-  const EMPTY = of({ rows: [], total: 0 });
-  /** Historial del SKU pedido; el de su publi Full (`-FULL`) vacío salvo que se pase `full`. */
-  const stockFor = (v: unknown, full: unknown = EMPTY) =>
-    syncSpy.getStockHistoryBySku.and.callFake(((sku: string) => (/-FULL$/.test(sku) ? full : v)) as never);
-  const priceFor = (v: unknown, full: unknown = EMPTY) =>
-    pricingSpy.getPriceHistoryBySku.and.callFake(((sku: string) => (/-FULL$/.test(sku) ? full : v)) as never);
 
   beforeEach(() => {
     syncSpy = jasmine.createSpyObj<SyncService>('SyncService', ['getStockHistoryBySku']);
@@ -91,10 +85,10 @@ describe('ProductHistoryDialogComponent', () => {
   }
 
   it('separa stock y precio en dos pestañas, con el total de cada una', async () => {
-    stockFor(
+    syncSpy.getStockHistoryBySku.and.returnValue(
       of({ rows: [stockRow({ id: 1, createdAt: '2026-07-10T10:00:00.000Z' })], total: 1 }) as never,
     );
-    priceFor(
+    pricingSpy.getPriceHistoryBySku.and.returnValue(
       of({
         rows: [
           priceRow({ id: 1, createdAt: '2026-07-11T10:00:00.000Z' }),
@@ -122,8 +116,8 @@ describe('ProductHistoryDialogComponent', () => {
   });
 
   it('initialTab="price" abre directo en la pestaña de precio', async () => {
-    stockFor(of({ rows: [stockRow()], total: 1 }) as never);
-    priceFor(
+    syncSpy.getStockHistoryBySku.and.returnValue(of({ rows: [stockRow()], total: 1 }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(
       of({ rows: [priceRow({ source: 'sync', channel: 'tiendanube' })], total: 1 }) as never,
     );
 
@@ -135,8 +129,8 @@ describe('ProductHistoryDialogComponent', () => {
   });
 
   it('el mismo "aplicar" en ML y TN se muestra como un solo evento de precio', async () => {
-    stockFor(of({ rows: [], total: 0 }) as never);
-    priceFor(
+    syncSpy.getStockHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(
       of({
         rows: [
           priceRow({ id: 1, channel: 'mercadolibre', source: 'manual', productLabel: null, createdAt: '2026-07-11T10:00:00.000Z' }),
@@ -155,8 +149,8 @@ describe('ProductHistoryDialogComponent', () => {
   });
 
   it('un cambio manual hecho desde el editor de publicaciones muestra su propio rótulo', async () => {
-    stockFor(of({ rows: [], total: 0 }) as never);
-    priceFor(
+    syncSpy.getStockHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(
       of({ rows: [priceRow({ source: 'manual', productLabel: 'Edición de publicación' })], total: 1 }) as never,
     );
 
@@ -166,8 +160,8 @@ describe('ProductHistoryDialogComponent', () => {
   });
 
   it('muestra el historial de stock aunque el de precios falle (y el error queda en su pestaña)', async () => {
-    stockFor(of({ rows: [stockRow()], total: 1 }) as never);
-    priceFor(throwError(() => new Error('boom')) as never);
+    syncSpy.getStockHistoryBySku.and.returnValue(of({ rows: [stockRow()], total: 1 }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(throwError(() => new Error('boom')) as never);
 
     await createAndLoad();
 
@@ -179,8 +173,8 @@ describe('ProductHistoryDialogComponent', () => {
   });
 
   it('sin cambios en ninguna fuente cada pestaña muestra su estado vacío', async () => {
-    stockFor(of({ rows: [], total: 0 }) as never);
-    priceFor(of({ rows: [], total: 0 }) as never);
+    syncSpy.getStockHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
 
     await createAndLoad();
     expect(fixture.nativeElement.querySelector('.hist-empty')?.textContent).toContain('stock');
@@ -190,8 +184,8 @@ describe('ProductHistoryDialogComponent', () => {
   });
 
   it('una subida de precio se marca como up y una baja como down', async () => {
-    stockFor(of({ rows: [], total: 0 }) as never);
-    priceFor(
+    syncSpy.getStockHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(
       of({
         rows: [
           priceRow({ id: 1, priceBefore: 1000, priceAfter: 1200, createdAt: '2026-07-11T10:00:00.000Z' }),
@@ -210,7 +204,7 @@ describe('ProductHistoryDialogComponent', () => {
 
   it('las dos caras de una venta se muestran como un solo evento con el estado de los dos canales', async () => {
     // Venta en ML: ML descontó lo suyo (fila del canal) y el hub descontó en TN (fila espejo).
-    stockFor(
+    syncSpy.getStockHistoryBySku.and.returnValue(
       of({
         rows: [
           stockRow({ id: 1, updatedChannel: 'mercadolibre', actor: 'plataforma', productLabel: 'Venta ML',
@@ -221,7 +215,7 @@ describe('ProductHistoryDialogComponent', () => {
         total: 2,
       }) as never,
     );
-    priceFor(of({ rows: [], total: 0 }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
 
     await createAndLoad();
 
@@ -234,7 +228,7 @@ describe('ProductHistoryDialogComponent', () => {
 
   it('si falta la cara del espejo, el evento queda marcado como desincronizado', async () => {
     // El descuento en TN nunca se registró: ML quedó en 9 y TN en 10.
-    stockFor(
+    syncSpy.getStockHistoryBySku.and.returnValue(
       of({
         rows: [
           stockRow({ id: 1, updatedChannel: 'tiendanube', productLabel: 'Venta ML', packId: '100',
@@ -246,7 +240,7 @@ describe('ProductHistoryDialogComponent', () => {
         total: 2,
       }) as never,
     );
-    priceFor(of({ rows: [], total: 0 }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
 
     await createAndLoad();
 
@@ -261,7 +255,7 @@ describe('ProductHistoryDialogComponent', () => {
   });
 
   it('un cambio hecho en el panel del canal se muestra como externo', async () => {
-    stockFor(
+    syncSpy.getStockHistoryBySku.and.returnValue(
       of({
         rows: [
           stockRow({ id: 1, source: 'externo', actor: 'plataforma', channelSale: null, orderId: null,
@@ -271,7 +265,7 @@ describe('ProductHistoryDialogComponent', () => {
         total: 1,
       }) as never,
     );
-    priceFor(of({ rows: [], total: 0 }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
 
     await createAndLoad();
 
@@ -286,7 +280,7 @@ describe('ProductHistoryDialogComponent', () => {
     // El caso del incidente 2026-09-05: se sincronizó a mano y la cara de ML se perdió por una
     // carrera con el webhook. Antes del fix esto quedaba como un hueco sin explicar; ahora se
     // muestra como "TN sin cambio" (ya estaba en el valor pedido) y el chip dice sincronizado.
-    stockFor(
+    syncSpy.getStockHistoryBySku.and.returnValue(
       of({
         rows: [
           stockRow({ id: 1, source: 'manual', channelSale: null, orderId: null, packId: null,
@@ -296,7 +290,7 @@ describe('ProductHistoryDialogComponent', () => {
         total: 1,
       }) as never,
     );
-    priceFor(of({ rows: [], total: 0 }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
 
     await createAndLoad();
 
@@ -311,7 +305,7 @@ describe('ProductHistoryDialogComponent', () => {
     // Mismo escenario que el anterior (cara de ML perdida, historial arrastra un ML viejo), pero
     // el llamador SÍ tiene el stock real de catálogo: el chip de arriba tiene que decir
     // "Sincronizado" con los números reales, no derivar del historial incompleto.
-    stockFor(
+    syncSpy.getStockHistoryBySku.and.returnValue(
       of({
         rows: [
           stockRow({ id: 1, source: 'manual', channelSale: null, orderId: null, packId: null,
@@ -321,7 +315,7 @@ describe('ProductHistoryDialogComponent', () => {
         total: 1,
       }) as never,
     );
-    priceFor(of({ rows: [], total: 0 }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
 
     fixture = TestBed.createComponent(ProductHistoryDialogComponent);
     fixture.componentRef.setInput('sku', 'SKU1');
@@ -340,7 +334,7 @@ describe('ProductHistoryDialogComponent', () => {
   });
 
   it('sin stock real (input), el chip del header cae al valor derivado del historial', async () => {
-    stockFor(
+    syncSpy.getStockHistoryBySku.and.returnValue(
       of({
         rows: [
           stockRow({ id: 1, updatedChannel: 'mercadolibre', packId: '100', orderId: '100',
@@ -349,7 +343,7 @@ describe('ProductHistoryDialogComponent', () => {
         total: 1,
       }) as never,
     );
-    priceFor(of({ rows: [], total: 0 }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
 
     await createAndLoad();
 
@@ -359,8 +353,8 @@ describe('ProductHistoryDialogComponent', () => {
   });
 
   it('un precio sin valor previo no marca dirección ni muestra flecha', async () => {
-    stockFor(of({ rows: [], total: 0 }) as never);
-    priceFor(
+    syncSpy.getStockHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(
       of({ rows: [priceRow({ priceBefore: null, priceAfter: 1200 })], total: 1 }) as never,
     );
 
@@ -372,24 +366,45 @@ describe('ProductHistoryDialogComponent', () => {
     expect(row.querySelector('.ti-arrow-right')).toBeNull();
   });
 
-  it('la publi Full tiene su propia pestaña con stock y precio, y solo aparece si tiene movimientos', async () => {
-    stockFor(
-      of({ rows: [stockRow({ id: 1 })], total: 1 }),
-      of({ rows: [stockRow({ id: 9, sku: 'SKU1-FULL', productLabel: 'Venta ML Full', stockBefore: 3, stockAfter: 2, createdAt: '2026-07-12T10:00:00.000Z' })], total: 1 }),
-    );
-    priceFor(
-      of({ rows: [], total: 0 }),
-      of({ rows: [priceRow({ id: 8, sku: 'SKU1-FULL', productLabel: 'Precio Full', createdAt: '2026-07-11T10:00:00.000Z' })], total: 1 }),
-    );
+  it('con ML en Full no marca desincronizado ni "sin cambio"; lo de antes de Full se sigue comparando', async () => {
+    const row = (id: number, o: Partial<SyncAuditRow>) =>
+      stockRow({ id, orderId: '', packId: '', createdAt: `2026-07-1${id}T10:00:00.000Z`, ...o });
+    syncSpy.getStockHistoryBySku.and.returnValue(of({ total: 4, rows: [
+      row(1, { source: 'externo', updatedChannel: 'mercadolibre', productLabel: 'Cambio en ML', stockAfter: 7 }),
+      row(2, { source: 'manual', productLabel: 'Cambio manual', stockAfter: 5 }),
+      row(3, { source: 'manual', productLabel: 'Cambio manual (ML en Full)', stockAfter: 4 }),
+      row(4, { source: 'externo', productLabel: 'Cambio en TN (ML en Full)', stockAfter: 3 }),
+    ] }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
     await createAndLoad();
-    expect(syncSpy.getStockHistoryBySku).toHaveBeenCalledWith('SKU1-FULL');
-    const tabs = [...fixture.nativeElement.querySelectorAll('[role="tab"]')] as HTMLElement[];
-    expect(tabs.map((t) => t.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Stock 1', 'Precio 0', 'Publi Full 2']);
 
-    await clickTab('Publi Full');
-    const rows = fixture.nativeElement.querySelectorAll('.hist-row');
-    expect(rows.length).toBe(2);
-    expect(rows[0].querySelector('.hist-source')?.textContent?.trim()).toBe('Venta ML Full');
-    expect(fixture.nativeElement.textContent).toContain('no se sincroniza con Tienda Nube');
+    const rows = [...fixture.nativeElement.querySelectorAll('.hist-row')] as HTMLElement[];
+    expect(rows.map((r) => r.classList.contains('desync'))).toEqual([false, false, true, false]);
+    expect(rows[1].querySelector('.missing')).toBeNull();
+    expect(rows[1].textContent).toContain('ML 7 (Full) · TN 4');
+    expect(rows[1].textContent).not.toContain('en ambos');
+    expect(rows[2].querySelector('.missing')).not.toBeNull();
+    // El resumen, sin los datos del catálogo por input, también sale del último evento.
+    expect(fixture.nativeElement.querySelector('.hist-summary').classList).not.toContain('desync');
+    expect(fixture.nativeElement.querySelector('.hist-summary-text').textContent).toContain('En Full');
+  });
+
+  it('publicación normal + otra en Full: lo de Full no cambia el estado del par', async () => {
+    const row = (id: number, o: Partial<SyncAuditRow>) =>
+      stockRow({ id, source: 'externo', orderId: '', packId: '', createdAt: `2026-07-1${id}T10:00:00.000Z`, ...o });
+    syncSpy.getStockHistoryBySku.and.returnValue(of({ total: 4, rows: [
+      row(1, { updatedChannel: 'mercadolibre', productLabel: 'Cambio en ML', stockAfter: 5 }),
+      row(2, { updatedChannel: 'mercadolibre', productLabel: 'Cambio en ML Full (otra publicación)', stockAfter: 9 }),
+      row(3, { productLabel: 'Cambio en TN', stockAfter: 4 }),
+      row(4, { source: 'venta', packId: '9', updatedChannel: 'mercadolibre', productLabel: 'Venta ML Full (otra publicación)', stockAfter: 8 }),
+    ] }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
+    await createAndLoad();
+
+    const rows = [...fixture.nativeElement.querySelectorAll('.hist-row')] as HTMLElement[];
+    expect(rows[0].querySelector('.missing')).toBeNull();
+    expect(rows[1].classList).toContain('desync');
+    expect(rows[1].textContent).toContain('ML 5 · TN 4');
+    expect(fixture.nativeElement.querySelector('.hist-summary-text').textContent).toContain('Desincronizado');
   });
 });

@@ -124,6 +124,7 @@ export function createSyncServiceSpy(): jasmine.SpyObj<SyncService> {
     'dismissReturn',
     'getPendingTasks',
     'retryTask',
+    'deleteTask',
     'registerWebhooks'
   ]);
   spy.getConfig.and.returnValue(of(configSinDb));
@@ -138,6 +139,7 @@ export function createSyncServiceSpy(): jasmine.SpyObj<SyncService> {
   spy.approveReturn.and.returnValue(of({ ok: true, mlRestored: true, tnRestored: true }));
   spy.dismissReturn.and.returnValue(of({ ok: true }));
   spy.retryTask.and.returnValue(of({ ok: true }));
+  spy.deleteTask.and.returnValue(of({ ok: true }));
   spy.registerWebhooks.and.returnValue(of({ ok: true, registered: 0, created: [] }));
   return spy;
 }

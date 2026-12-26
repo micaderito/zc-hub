@@ -28,6 +28,8 @@ const dbState = {
   pendingTasks: { tasks: [], total: 0, activeCount: 0, failedCount: 0 },
   activeTasks: [],
   retryResult: true,
+  deleteResult: true,
+  deletedTasks: [],
   waitForMlTaskResult: null,
   releaseCalls: [],
 };
@@ -46,6 +48,7 @@ const syncServiceState = {
   revertResult: { ok: true },
   onMlPaidResults: [],
   onTnPaidResults: [],
+  logisticKnown: true,
 };
 
 const mlState = {
@@ -75,7 +78,8 @@ before(async () => {
       },
       approvePendingReturn: async () => syncServiceState.approveResult,
       revertSyncAudit: async () => syncServiceState.revertResult,
-      isFullOptionSale: async () => null,
+      isFullSale: async (order) => order?.shipping?.logistic_type === 'fulfillment',
+      isOrderLogisticKnown: async () => syncServiceState.logisticKnown,
       onMercadoLibreOrderPaid: async () => syncServiceState.onMlPaidResults,
       onTiendaNubeOrderPaid: async () => syncServiceState.onTnPaidResults,
     },
@@ -84,7 +88,6 @@ before(async () => {
     exports: {
       getResolvedSkus: () => storeState.resolvedSkus,
       getSkuByMlItem: () => storeState.skuByMlItem,
-      isFullMlItem: (_itemId, _variationId, sku) => typeof sku === 'string' && /-FULL$/i.test(sku.trim()),
       getMlToken: async () => storeState.mlToken,
       tokens: storeState.tokens,
     },
@@ -138,6 +141,7 @@ before(async () => {
       getPendingMlTasks: async () => dbState.pendingTasks,
       getActiveMlTasks: async () => dbState.activeTasks,
       retryMlTask: async () => dbState.retryResult,
+      deleteMlTask: async (id) => { dbState.deletedTasks.push(id); return dbState.deleteResult; },
       waitForMlTask: async () => dbState.waitForMlTaskResult,
     },
   });
@@ -246,6 +250,17 @@ test('POST /reprocess-order: encuentra pack en ML y sincroniza', async () => {
   const body = await res.json();
   assert.equal(res.status, 200);
   assert.equal(body.itemsSynced, 1);
+});
+
+test('POST /reprocess-order: ML no contesta el envío → 503 sin soltar la marca ni descontar', async () => {
+  mlState.pack = { orders: [{ id: 555 }] };
+  mlState.order = { id: 555, order_items: [{ item: { id: 'MLA1' }, quantity: 1 }] };
+  syncServiceState.logisticKnown = false;
+  const releases = dbState.releaseCalls.length;
+  const res = await fetch(`${baseUrl}/reprocess-order`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ packId: '123' }) });
+  syncServiceState.logisticKnown = true;
+  assert.equal(res.status, 503);
+  assert.equal(dbState.releaseCalls.length, releases);
 });
 
 test('POST /reprocess-order: no está en ML, se encuentra en TN', async () => {
@@ -562,6 +577,20 @@ test('GET /pending-tasks: devuelve tasks', async () => {
   assert.equal(body.total, 1);
 });
 
+test('DELETE /pending-tasks/:id: borra la tarea; 409 si está corriendo o ya terminó; 400 y 503', async () => {
+  const del = (id) => fetch(`${baseUrl}/pending-tasks/${id}`, { method: 'DELETE' });
+  dbState.hasDb = true;
+  dbState.deleteResult = true;
+  dbState.deletedTasks = [];
+  assert.equal((await del(990)).status, 200);
+  assert.deepEqual(dbState.deletedTasks, [990]);
+  dbState.deleteResult = false;
+  assert.equal((await del(990)).status, 409);
+  assert.equal((await del('abc')).status, 400);
+  dbState.hasDb = false;
+  assert.equal((await del(990)).status, 503);
+});
+
 test('POST /pending-tasks/:id/retry: id inválido → 400', async () => {
   const res = await fetch(`${baseUrl}/pending-tasks/abc/retry`, { method: 'POST' });
   assert.equal(res.status, 400);
@@ -600,4 +629,14 @@ test('POST /register-webhooks: sin TN conectada → 401', async () => {
   const res = await fetch(`${baseUrl}/register-webhooks`, { method: 'POST' });
   assert.equal(res.status, 401);
   delete process.env.WEBHOOK_BASE_URL;
+});
+
+test('processClaimToPendingReturns: una venta que despachó Full no queda como devolución pendiente', async () => {
+  const { processClaimToPendingReturns } = await import('../src/routes/sync.js');
+  mlState.claimReturns = { id: 1, status: 'delivered' };
+  const order = (type) => ({ id: 5, shipping: { logistic_type: type }, order_items: [{ item: { id: 'MLA1', title: 'X' }, quantity: 1 }] });
+  mlState.order = order('fulfillment');
+  assert.deepEqual(await processClaimToPendingReturns('tok', { id: 8, resource_id: 5 }), { created: 0, skipped: 1 });
+  mlState.order = order('drop_off');
+  assert.equal((await processClaimToPendingReturns('tok', { id: 9, resource_id: 5 })).created, 1);
 });

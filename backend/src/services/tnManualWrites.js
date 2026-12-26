@@ -7,12 +7,13 @@
  * antes sale de la foto ANTES de escribir —nuestra propia escritura dispara el webhook de TN, que
  * puede mover la foto antes de que la leamos— y el eco se anota antes y se olvida si TN rechaza.
  */
-import { tokens } from '../store.js';
+import * as store from '../store.js';
 import * as tn from '../lib/tiendanube.js';
-// Imports por namespace: los tests de las rutas que usan este módulo mockean db.js y
+// Imports por namespace: los tests de las rutas que usan este módulo mockean store.js, db.js y
 // conflictsService.js solo con lo que cada ruta necesita.
 import * as db from '../db.js';
 import * as snapshot from './conflictsService.js';
+import { noMirrorLabel } from '../lib/mlFull.js';
 import {
   rememberStockWrite, forgetStockWrite, tnStockEchoKey,
   rememberPriceWrite, forgetPriceWrite, tnPriceEchoKey,
@@ -31,7 +32,7 @@ export async function setTnStockManual(productId, variantId, stock, { logPrefix 
   rememberStockWrite(echoKey, qty);
   let ok;
   try {
-    ok = await tn.updateVariantStock(tokens.tiendanube.access_token, tokens.tiendanube.store_id, pid, vid, qty);
+    ok = await tn.updateVariantStock(store.tokens.tiendanube.access_token, store.tokens.tiendanube.store_id, pid, vid, qty);
   } catch (e) {
     forgetStockWrite(echoKey);
     throw e;
@@ -45,7 +46,7 @@ export async function setTnStockManual(productId, variantId, stock, { logPrefix 
     await db.insertAuditLog({
       source: 'manual',
       sku: before.sku || '',
-      productLabel: 'Cambio manual',
+      productLabel: store.getMlItemBySku?.(before.sku)?.full ? noMirrorLabel('Cambio manual') : 'Cambio manual',
       updatedChannel: 'tiendanube',
       stockBefore: before.stock,
       stockAfter: qty,
@@ -78,8 +79,8 @@ export async function setTnPriceManual(productId, variantId, price, { applyAll =
   let ok;
   try {
     ok = applyAll
-      ? await tn.updateVariantPriceAllVariants(tokens.tiendanube.access_token, tokens.tiendanube.store_id, pid, value)
-      : await tn.updateVariantPrice(tokens.tiendanube.access_token, tokens.tiendanube.store_id, pid, vid, value);
+      ? await tn.updateVariantPriceAllVariants(store.tokens.tiendanube.access_token, store.tokens.tiendanube.store_id, pid, value)
+      : await tn.updateVariantPrice(store.tokens.tiendanube.access_token, store.tokens.tiendanube.store_id, pid, vid, value);
   } catch (e) {
     forgetPriceWrite(echoKey);
     throw e;

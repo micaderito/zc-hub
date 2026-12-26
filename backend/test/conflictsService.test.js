@@ -54,6 +54,7 @@ before(async () => {
       setMlTokenKnownInvalid: (v) => storeState.setMlInvalidCalls.push(v),
       setTnTokenKnownInvalid: (v) => storeState.setTnInvalidCalls.push(v),
       setResolutionFromAnalysis: (ml, tn) => storeState.resolutionCalls.push({ ml, tn }),
+      getMlItemBySku: (sku) => storeState.mlBySku?.[sku] ?? null,
     },
   });
   mock.module('../src/db.js', {
@@ -278,7 +279,7 @@ test('ML y TN con el mismo SKU quedan matched; SKU duplicado en ML se agrupa apa
   assert.equal(result.duplicateSkuML.length, 1);
   assert.equal(result.duplicateSkuML[0].sku, 'DUP');
   assert.equal(result.mappings.length, 1);
-  assert.deepEqual(storeState.resolutionCalls.length, 1);
+  assert.equal(storeState.resolutionCalls.length, 2, 'al guardar la foto y al calcular el análisis');
 });
 
 test('varias publicaciones de catálogo creadas juntas no se cuelan por caer en la misma tanda de 20', async () => {
@@ -586,7 +587,6 @@ test('refreshMlItemInSnapshot: si una fila existente pasa a catalog_listing: tru
 });
 
 test('refreshMlItemInSnapshot: una publicación finalizada en ML (closed) sale del snapshot', async () => {
-  // Incidente 2026-12-07: las copias de Agenda Aura cerradas en ML seguían como publi Full.
   dbState.hasDb = true;
   dbState.snapshot = snapshotWithMlVariations();
   mlState.getItemImpl = (id) => (id === 'MLA1'
@@ -595,7 +595,6 @@ test('refreshMlItemInSnapshot: una publicación finalizada en ML (closed) sale d
   await conflictsService.refreshMlItemInSnapshot('tok', 'MLA1');
   const result = await conflictsService.getAnalysis();
   assert.equal(result.onlyML.length, 0);
-  assert.equal((result.fullML || []).length, 0);
 });
 
 test('dropGoneMlRows: la inactiva sale solo si otra publicación vende su SKU; cerrada siempre; pausada nunca', () => {
@@ -1135,28 +1134,124 @@ test('crawl: sin foto anterior, un crawl incompleto guarda lo que llegó', async
   assert.equal(result.mlStaleItems, 1);
 });
 
-test('applySharedUpLocations: marca fullActive recién cuando ML tiene stock en Full, y lo saca si ya no', async () => {
-  const rows = () => [
-    { itemId: 'MLA1', sku: 'AURA', upId: 'U1', stock: 10 },
-    { itemId: 'MLA3', sku: 'AURA', upId: 'U1', stock: 10, fullOption: true, fullActive: true },
-  ];
-  const before = rows();
-  await conflictsService.applySharedUpLocations(before, 'U1', { token: 't', getUserProductStock: async () => ({ locations: [{ type: 'selling_address', quantity: 10 }] }) });
-  assert.ok(before.every((r) => r.fullActive === undefined), 'sin meli_facility: todavía no es Full');
-  assert.equal(before[1].stock, 10);
+// ─── Publicaciones en Full (lib/mlFull.js): solo se muestran ─────────────────────────────
 
-  const after = rows();
-  await conflictsService.applySharedUpLocations(after, 'U1', { token: 't', getUserProductStock: async () => ({ locations: [{ type: 'selling_address', quantity: 4 }, { type: 'meli_facility', quantity: 6 }] }) });
-  assert.ok(after.every((r) => r.fullActive === true));
-  assert.equal(after.find((r) => r.itemId === 'MLA1').stock, 4);
+const tnRowOf = (id, sku, stock = 5) => ({ type: 'tn', productId: id, variantId: id * 10, sku, hasSku: true, stock });
+
+async function analysisOf(mlRows, tnRows) {
+  dbState.hasDb = true;
+  dbState.snapshot = { at: Date.now(), data: { mlRows, tnRows, mlConnected: true, tnConnected: true, mlAuthError: false } };
+  return conflictsService.getAnalysis();
+}
+
+test('Full: se empareja con TN marcado `full`, también con el SKU terminado en -FULL, y no va a mappings', async () => {
+  const r = await analysisOf(
+    [{ ...mlRowOf('MLA1', '39045', 24), fulfillment: true }, { ...mlRowOf('MLA2', '70001-FULL', 7), fulfillment: true }, mlRowOf('MLA3', 'N')],
+    [tnRowOf(1, '39045', 19), tnRowOf(2, '70001', 3), tnRowOf(3, 'N')],
+  );
+  assert.deepEqual(r.matched.map((p) => [p.sku, p.full === true]).sort(), [['39045', true], ['70001', true], ['N', false]]);
+  assert.deepEqual(r.mappings.map((m) => m.sku), ['N']);
+  assert.equal(r.onlyTN.length + r.onlyML.length + r.duplicateSkuML.length, 0);
 });
 
-test('applySharedUpLocations: si ML no contesta el stock, conserva fullActive de la foto anterior', async () => {
-  const rows = [
-    { itemId: 'MLA1', sku: 'AURA', upId: 'U1', stock: 10 },
-    { itemId: 'MLA3', sku: 'AURA', upId: 'U1', stock: 6, fullOption: true },
-  ];
-  const previousRows = [{ itemId: 'MLA1', upId: 'U1', fullActive: true }, { itemId: 'MLA3', upId: 'U1', fullOption: true, fullActive: true }];
-  await conflictsService.applySharedUpLocations(rows, 'U1', { token: 't', previousRows, getUserProductStock: async () => null });
-  assert.ok(rows.every((r) => r.fullActive === true));
+test('Full: con una publicación normal del mismo SKU, el par es la normal y no hay SKU repetido', async () => {
+  const r = await analysisOf([{ ...mlRowOf('MLA1', 'A'), fulfillment: true }, mlRowOf('MLA2', 'A')], [tnRowOf(1, 'A')]);
+  assert.equal(r.matched.length, 1);
+  assert.equal(r.matched[0].ml.itemId, 'MLA2');
+  assert.equal(r.matched[0].full, undefined);
+  assert.equal(r.duplicateSkuML.length, 0);
+});
+
+test('dos opciones de venta del mismo User Product son un solo par, en Full o no', async () => {
+  for (const extra of [{}, { fulfillment: true }]) {
+    const r = await analysisOf([{ ...mlRowOf('MLA1', 'A'), upId: 'U1', ...extra }, { ...mlRowOf('MLA2', 'A'), upId: 'U1', ...extra }], [tnRowOf(1, 'A')]);
+    assert.equal(r.matched.length, 1);
+    assert.equal(r.duplicateSkuML.length, 0);
+  }
+});
+
+test('Full: sin par en TN va a "solo en ML"', async () => {
+  const r = await analysisOf([{ ...mlRowOf('MLA1', 'A'), fulfillment: true }], []);
+  assert.equal(r.onlyML.length, 1);
+});
+
+test('refreshMlItemInSnapshot: la marca de Full sale de la logística, no del inventory_id, y se va sola', async () => {
+  dbState.hasDb = true;
+  dbState.snapshot = snapshotWithMlVariations();
+  const item = (type) => ({ id: 'MLA1', title: 'X', seller_sku: 'S', price: 1, available_quantity: 1, inventory_id: 'INV', shipping: { logistic_type: type } });
+  mlState.getItemImpl = () => item('fulfillment');
+  await conflictsService.refreshMlItemInSnapshot('tok', 'MLA1');
+  assert.equal(dbState.snapshot.data.mlRows.find((r) => r.itemId === 'MLA1').fulfillment, true);
+  mlState.getItemImpl = () => item('xd_drop_off');
+  await conflictsService.refreshMlItemInSnapshot('tok', 'MLA1');
+  assert.equal(dbState.snapshot.data.mlRows.find((r) => r.itemId === 'MLA1').fulfillment, undefined);
+});
+
+test('Full: el par con la publicación normal lleva aparte las unidades en Full (`fullStock`)', async () => {
+  const full = (id, sku, stock, extra) => ({ ...mlRowOf(id, sku, stock), fulfillment: true, ...extra });
+  for (const rows of [
+    [mlRowOf('MLA1', 'A', 5), full('MLA2', 'A-FULL', 9)],
+    [{ ...mlRowOf('MLA1', 'A', 5), upId: 'U1' }, full('MLA2', 'A', 9, { upId: 'U1' }), full('MLA3', 'A', 9, { upId: 'U1' })],
+  ]) {
+    const r = await analysisOf(rows, [tnRowOf(1, 'A', 5)]);
+    assert.equal(r.matched.length, 1);
+    assert.deepEqual([r.matched[0].ml.itemId, r.matched[0].full, r.matched[0].fullStock], ['MLA1', undefined, 9]);
+    assert.equal(r.mappings.length, 1, 'sigue sincronizando');
+  }
+});
+
+test('Full: rótulo de los cambios externos según qué publicación sincroniza el SKU', async () => {
+  const labelFor = async (main, refresh) => {
+    storeState.mlBySku = { A: main };
+    dbState.hasDb = true;
+    dbState.auditLogs.length = 0;
+    dbState.snapshot = { at: Date.now(), data: {
+      mlRows: [{ ...mlRowOf('MLA1', 'A', 5), fulfillment: true }], tnRows: [tnRowOf(5, 'A', 5)], mlConnected: true, tnConnected: true,
+    } };
+    await refresh();
+    storeState.mlBySku = {};
+    return dbState.auditLogs.map((a) => a.productLabel);
+  };
+  mlState.getItemImpl = () => ({ id: 'MLA1', title: 'X', seller_sku: 'A', price: 1, available_quantity: 9, shipping: { logistic_type: 'fulfillment' } });
+  const mlRefresh = () => conflictsService.refreshMlItemInSnapshot('tok', 'MLA1');
+  assert.deepEqual(await labelFor({ itemId: 'MLA1', full: true }, mlRefresh), ['Cambio en ML Full']);
+  assert.deepEqual(await labelFor({ itemId: 'MLA2' }, mlRefresh), ['Cambio en ML Full (otra publicación)']);
+
+  const variantId = tnRowOf(5, 'A', 5).variantId;
+  tnState.getProductImpl = () => ({ id: 5, name: { es: 'X' }, images: [], variants: [{ id: variantId, sku: 'A', price: 1, stock: 4, values: [] }] });
+  const tnRefresh = () => conflictsService.refreshTnProductInSnapshot('tok', 1, 5);
+  assert.deepEqual(await labelFor({ itemId: 'MLA1', full: true }, tnRefresh), ['Cambio en TN (ML en Full)']);
+  assert.deepEqual(await labelFor({ itemId: 'MLA2' }, tnRefresh), ['Cambio en TN']);
+});
+
+test('Full: dos publicaciones en Full del mismo SKU son un solo par, con las unidades de las dos', async () => {
+  const r = await analysisOf(
+    [{ ...mlRowOf('MLA1', 'A', 4), fulfillment: true }, { ...mlRowOf('MLA2', 'A-FULL', 3), fulfillment: true }],
+    [tnRowOf(1, 'A')],
+  );
+  assert.deepEqual([r.matched.length, r.matched[0].full, r.matched[0].fullStock, r.onlyML.length], [1, true, 7, 0]);
+});
+
+test('Full: los movimientos de un SKU terminado en -FULL se guardan con el SKU del producto', async () => {
+  dbState.hasDb = true;
+  dbState.auditLogs.length = 0;
+  dbState.snapshot = { at: Date.now(), data: {
+    mlRows: [{ ...mlRowOf('MLA1', 'A-FULL', 5), fulfillment: true }], tnRows: [], mlConnected: true, tnConnected: true,
+  } };
+  assert.equal((await conflictsService.readMlSnapshotRows('MLA1'))[0].sku, 'A');
+  mlState.getItemImpl = () => ({ id: 'MLA1', title: 'X', seller_sku: 'A-FULL', price: 1, available_quantity: 9, shipping: { logistic_type: 'fulfillment' } });
+  await conflictsService.refreshMlItemInSnapshot('tok', 'MLA1');
+  assert.deepEqual(dbState.auditLogs.map((a) => a.sku), ['A']);
+});
+
+test('una publicación que sale de Full por webhook actualiza la resolución sin esperar al análisis', async () => {
+  dbState.hasDb = true;
+  dbState.snapshot = { at: Date.now(), data: {
+    mlRows: [{ ...mlRowOf('MLA1', 'A', 5), fulfillment: true }], tnRows: [tnRowOf(1, 'A')], mlConnected: true, tnConnected: true,
+  } };
+  storeState.resolutionCalls.length = 0;
+  mlState.getItemImpl = () => ({ id: 'MLA1', title: 'X', seller_sku: 'A', price: 1, available_quantity: 5, shipping: { logistic_type: 'xd_drop_off' } });
+  await conflictsService.refreshMlItemInSnapshot('tok', 'MLA1');
+  const { ml, tn } = storeState.resolutionCalls.at(-1);
+  assert.deepEqual([ml[0].itemId, ml[0].fulfillment, tn.length], ['MLA1', undefined, 1]);
 });

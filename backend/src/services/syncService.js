@@ -4,8 +4,8 @@
  */
 
 import { tokens, getMlToken, addResolution } from '../store.js';
-import { getSkuByMlItem, getSkuByTnVariant, getMlItemBySku, getTnVariantBySku, isFullMlItem, isFullOptionMlItem, upHasFullOption, getResolvedSkus } from '../store.js';
-import { mlItemIsInFull, mlOrderIsFulfillment, hasFullStockLocation, locationQty } from '../lib/mlFull.js';
+import { getSkuByMlItem, getSkuByTnVariant, getMlItemBySku, getTnVariantBySku, getResolvedSkus, isFullMlItem } from '../store.js';
+import { mlItemInFull, isFullLogistic, orderLogistic, noMirrorLabel, fullMoveLabel, mlRowSku } from '../lib/mlFull.js';
 import * as ml from '../lib/mercadolibre.js';
 import * as tn from '../lib/tiendanube.js';
 import { getSyncEnabled, insertAuditLog, insertPriceAudit, attributeStockChangeToSale, getPendingReturnById, setReturnApproved, enqueueMlTask, waitForMlTask, tryClaimOrderProcessing, hasOrderProcessingClaimed } from '../db.js';
@@ -60,75 +60,60 @@ async function findMlItemForSku(sku) {
   }
 }
 
-/**
- * true si la línea de una orden de ML es de una publi Full (por la foto del catálogo, el SKU
- * resuelto o el `seller_sku` que trae la orden). No le pega a ML.
- */
-export function isFullMlOrderLine(oi) {
-  const itemId = oi?.item?.id;
-  if (!itemId) return false;
-  const variationId = oi?.item?.variation_id ?? oi?.variation_id ?? null;
-  // La opción Full de un User Product compartido también vende con envío propio mientras ML no
-  // recibe la mercadería: por la publicación no se sabe, lo dice el envío (isFullOptionSale).
-  if (isFullOptionMlItem(itemId, variationId)) return false;
-  const sku = getSkuByMlItem(itemId, variationId) ?? (oi?.item?.seller_sku ? String(oi.item.seller_sku).trim() : null);
-  return isFullMlItem(itemId, variationId, sku);
-}
-
 const shipmentLogisticMemo = new Map();
 
 /**
- * Logística del envío de una orden de ML (`fulfillment`, `drop_off`, …), o null si no se pudo saber.
- * Usa la de la orden si la trae; si no, GET /shipments/{id} (memo por envío: no cambia).
+ * Logística del envío de una orden de ML (`fulfillment`, `drop_off`, …). Usa la de la orden si la
+ * trae; si no, GET /shipments/{id} (memo por envío: no cambia). `failed: true` = hay envío pero ML no
+ * contestó, que no es lo mismo que una orden sin envío (`logistic: null`, `failed: false`).
  */
-export async function orderShipmentLogistic(order, deps = {}) {
-  const fromOrder = order?.shipping?.logistic_type ?? order?.shipping?.logistic?.type;
-  if (fromOrder) return String(fromOrder).toLowerCase();
+async function lookupOrderLogistic(order, deps = {}) {
+  const fromOrder = orderLogistic(order);
+  if (fromOrder) return { logistic: fromOrder, failed: false };
   const shipId = order?.shipping?.id;
-  if (!shipId) return null;
-  if (shipmentLogisticMemo.has(String(shipId))) return shipmentLogisticMemo.get(String(shipId));
+  if (!shipId) return { logistic: null, failed: false };
+  if (shipmentLogisticMemo.has(String(shipId))) return { logistic: shipmentLogisticMemo.get(String(shipId)), failed: false };
   const token = deps.token ?? await getMlToken();
-  if (!token) return null;
+  if (!token) return { logistic: null, failed: true };
   const getShipment = deps.getShipment ?? ml.getShipment;
   const ship = await getShipment(token, shipId).catch(() => null);
   const t = ship?.logistic?.type ?? ship?.logistic_type ?? null;
   const out = t ? String(t).toLowerCase() : null;
   if (out) shipmentLogisticMemo.set(String(shipId), out);
-  return out;
+  return { logistic: out, failed: !ship };
+}
+
+/** Logística del envío de una orden de ML, o null si no se pudo saber. */
+export async function orderShipmentLogistic(order, deps = {}) {
+  return (await lookupOrderLogistic(order, deps)).logistic;
 }
 
 /**
- * Venta de la opción de venta Full de un User Product compartido: ¿salió de Full? (modelo "opción de
- * venta", lib/mlFull.js). Cada venta descuenta del stock de su logística: una de Full no toca TN, una
- * con envío propio sí (del stock que comparte con TN). Devuelve null si la línea no es de una opción
- * Full; si no se puede saber la logística, false (envío propio) y lo avisa en el log: mientras ML no
- * recibe la mercadería es lo que pasa siempre.
+ * false si la orden tiene envío y ML no contestó cuál es su logística. Se pregunta ANTES de marcar la
+ * orden como descontada: decidir a ciegas podría descontar TN por una venta que despachó Full.
  */
-export async function isFullOptionSale(order, oi, deps = {}) {
-  const itemId = oi?.item?.id;
-  const variationId = oi?.item?.variation_id ?? oi?.variation_id ?? null;
-  if (!itemId || !isFullOptionMlItem(itemId, variationId)) return null;
-  if (mlOrderIsFulfillment(order)) return true;
+export async function isOrderLogisticKnown(order, deps = {}) {
+  return !(await lookupOrderLogistic(order, deps)).failed;
+}
+
+/**
+ * ¿Esta línea de una orden de ML la despacha Full? Decide el ENVÍO, no la publicación: una venta de
+ * antes de entrar a Full salió de tu stock, y una de Full no, aunque la publicación ya haya salido.
+ * Si no se puede saber la logística del envío, vale cómo está hoy la publicación en la foto.
+ */
+export async function isFullSale(order, oi, deps = {}) {
   const logistic = await orderShipmentLogistic(order, deps);
-  if (!logistic) {
-    console.warn('[Sync] ML orden %s: no se pudo saber la logística del envío de %s (opción Full); se toma como envío propio.', order?.id, itemId);
-    return false;
+  if (logistic) return isFullLogistic(logistic);
+  // Tras un reinicio el índice está vacío y todo parecería envío propio: se puebla desde la foto.
+  if (getResolvedSkus().length === 0) {
+    try {
+      const { getAnalysis } = await import('./conflictsService.js');
+      await getAnalysis();
+    } catch (e) {
+      console.error('[Sync] No se pudo leer la foto para saber si la venta es de Full:', e.message);
+    }
   }
-  return logistic === 'fulfillment';
-}
-
-/**
- * Stock propio (`selling_address`) de un ítem de un User Product que ya tiene stock en Full, o null
- * si no aplica (sin User Product, sin Full todavía, o ML no contestó). Antes de que ML reciba la
- * mercadería las opciones comparten un solo stock y vale el `available_quantity` del ítem.
- */
-export async function ownStockOfUpItem(token, item) {
-  const up = item?.user_product_id;
-  // Con el índice vacío (backend recién reiniciado) no se sabe: se le pregunta a ML.
-  if (!up || item?.variations?.length || (!upHasFullOption(up) && getResolvedSkus().length > 0)) return null;
-  const stock = await ml.getUserProductStock(token, up).catch(() => null);
-  if (!stock || !hasFullStockLocation(stock.locations)) return null;
-  return locationQty(stock.locations, 'selling_address') ?? 0;
+  return isFullMlItem(oi?.item?.id);
 }
 
 /** ID real de la orden ML (order.id); si no vino el payload completo, usa el fallback recibido. */
@@ -322,6 +307,15 @@ export async function deductStockTiendaNube(sku, quantity) {
 }
 
 /**
+ * El SKU está en Full: su stock en ML es el del depósito de ML y no se toca. No es una falla, así que
+ * no queda ninguna tarea en la cola.
+ */
+function skipFullStock(sku, mlItem) {
+  console.log('[Sync] SKU %s: la publicación %s está en Full, no se toca su stock en ML.', sku, mlItem.itemId);
+  return { ok: true, full: true };
+}
+
+/**
  * Descuenta stock en ML encolando la tarea en Postgres.
  * target_qty es negativo (delta relativo). El worker hace GET → computa → PUT.
  * auditCtx: datos para insertAuditLog que el worker ejecuta al completar.
@@ -331,6 +325,7 @@ export async function deductStockMercadoLibre(sku, quantity, auditCtx = null) {
   await ensureSkuResolved(sku, 'ml');
   const mlItem = getMlItemBySku(sku);
   if (!mlItem?.itemId) return { ok: false };
+  if (mlItem.full) return skipFullStock(sku, mlItem);
   const { itemId, variationId: rawVid } = mlItem;
   const variationId = rawVid != null && rawVid !== '' ? String(rawVid) : null;
   const delta = -Math.max(0, Math.floor(quantity));
@@ -376,6 +371,7 @@ export async function restoreStockMercadoLibre(sku, quantity, auditCtx = null) {
   await ensureSkuResolved(sku, 'ml');
   const mlItem = getMlItemBySku(sku);
   if (!mlItem?.itemId) return { ok: false };
+  if (mlItem.full) return skipFullStock(sku, mlItem);
   const { itemId, variationId: rawVid } = mlItem;
   const variationId = rawVid != null && rawVid !== '' ? String(rawVid) : null;
   const delta = Math.max(0, Math.floor(quantity));
@@ -415,6 +411,9 @@ export async function revertSyncAudit(row) {
     const out = stockIncreased
       ? await deductStockMercadoLibre(sku, quantity)
       : await restoreStockMercadoLibre(sku, quantity);
+    if (out.full) {
+      return { ok: false, error: 'La publicación está en Full: su stock lo maneja Mercado Libre y no se puede revertir desde acá.' };
+    }
     // La actualización en ML se encola y la aplica el worker en segundo plano; esperamos a que
     // termine antes de marcar el registro como revertido (si no, el historial diría "revertido"
     // sin que el stock en ML se haya actualizado todavía).
@@ -446,40 +445,36 @@ export async function onMercadoLibreOrderPaid(orderItems, orderId = '', orderPay
     if (!itemId) continue;
     let sku = getSkuByMlItem(itemId, variationId);
     if (!sku && oi?.item?.seller_sku) sku = String(oi.item.seller_sku).trim() || null;
-    let fetchedFull = false;
     if (!sku) {
       const accessToken = await getMlToken();
       if (accessToken) {
         const item = await ml.getItem(accessToken, itemId);
         sku = item ? ml.extractSkuFromItem(item) : null;
-        let v = null;
         if (item?.variations?.length && variationId) {
-          v = item.variations.find(vr => String(vr.id) === String(variationId)) ?? null;
+          const v = item.variations.find(vr => String(vr.id) === String(variationId));
           if (v?.seller_sku) sku = v.seller_sku;
         }
-        fetchedFull = mlItemIsInFull(item, v, sku);
       }
     }
     if (!sku) {
       console.warn('[Sync] ML orden %s: ítem %s sin SKU (mapeo, order_item.seller_sku y GET item).', orderId, itemId);
       continue;
     }
-    // Opción Full de un User Product compartido: decide el envío (Full no toca TN; envío propio sí).
-    const optionFull = await isFullOptionSale(orderPayload, oi);
-    if (optionFull === true) fetchedFull = true;
-    // Venta de una publi Full (o de la que se está preparando para Full): tiene su propio stock,
-    // no se espeja en TN. Se registra el movimiento de ML igual, para que el historial lo muestre.
-    if (fetchedFull || mlOrderIsFulfillment(orderPayload) || (optionFull === null && isFullMlItem(itemId, variationId, sku))) {
-      console.log('[Sync] ML orden %s: ítem %s SKU=%s es de una publi Full, no se toca TN.', orderId, itemId, sku);
+    // La despacha Full: salió del depósito de ML, no de tu stock. TN no se toca, pero el movimiento de
+    // ML se registra igual para que el historial lo muestre.
+    if (await isFullSale(orderPayload, oi)) {
+      console.log('[Sync] ML orden %s: ítem %s SKU=%s la despacha Full, no se toca TN.', orderId, itemId, sku);
       results.push({ itemId, variationId, sku, quantity, ok: true, full: true });
+      // Con el SKU del producto (sin `-FULL`), que es con el que se abre su historial.
+      const baseSku = mlRowSku({ sku, fulfillment: true });
       await recordMlSideMovement({
         itemId,
-        sku,
+        sku: baseSku,
         delta: -quantity,
         orderId: realOrderId,
         packId,
         saleItemId: variationId ? `${itemId}:${variationId}` : String(itemId),
-        productLabel: 'Venta ML Full',
+        productLabel: fullMoveLabel('Venta ML Full', getMlItemBySku(baseSku), itemId),
         productDisplay: mlOrderItemDisplay(oi),
       });
       continue;
@@ -564,12 +559,12 @@ export async function onTiendaNubeOrderPaid(orderItems, orderId = '', orderPaylo
       delta: -quantity,
       orderId: String(orderId),
       saleItemId,
-      productLabel: 'Venta TN',
+      productLabel: out.full ? noMirrorLabel('Venta TN') : 'Venta TN',
       productDisplay: tnOrderItemDisplay(item),
     });
-    if (out.ok) {
+    if (out.ok && !out.full) {
       console.log('[Sync] TN orden %s: SKU %s encolado en ML (taskId %s)', orderId, sku, out.taskId);
-    } else {
+    } else if (!out.ok) {
       console.error('[Sync] TN orden %s: no se pudo encolar stock en ML para SKU %s', orderId, sku);
     }
   }
@@ -596,6 +591,10 @@ export async function planMlCancellationMirror(orderItems, accessToken = null, o
   const token = accessToken || await getMlToken();
   if (!token) return { ok: false, reason: 'sin token de ML para leer el stock' };
 
+  if (!(await isOrderLogisticKnown(order, { token }))) {
+    return { ok: false, reason: 'no se pudo consultar la logística del envío' };
+  }
+
   const items = [];
   for (const oi of orderItems ?? []) {
     const itemId = oi?.item?.id;
@@ -611,16 +610,14 @@ export async function planMlCancellationMirror(orderItems, accessToken = null, o
       variation = item.variations.find(v => String(v.id) === String(variationId)) ?? null;
       if (!variation) return { ok: false, reason: `la variación ${variationId} ya no está en el ítem ${itemId}` };
     }
-    // Opción Full de un User Product compartido: una venta que salió de Full la repone ML en su
-    // depósito y TN nunca se descontó por ella.
-    const optionFull = await isFullOptionSale(order, oi, { token });
-    if (optionFull === true) {
-      console.log('[Sync] Espejo: ítem %s es la opción Full y la venta salió de Full, no se toca TN.', itemId);
+    // Una venta que despachó Full la repone ML en su depósito, y TN nunca se descontó por ella.
+    if (await isFullSale(order, oi, { token })) {
+      console.log('[Sync] Espejo: la venta del ítem %s la despachó Full, no se toca TN.', itemId);
       continue;
     }
-    // Con stock en Full, el `available_quantity` del ítem no es el propio: vale el del depósito.
-    const ownUp = variation ? null : await ownStockOfUpItem(token, item);
-    const mlStock = ownUp ?? (variation ? variation.available_quantity : item.available_quantity) ?? null;
+    // Se vendió con envío propio y después entró a Full: el stock de ML ya no es comparable con TN.
+    if (mlItemInFull(item)) return { ok: false, reason: `la publicación ${itemId} ahora está en Full` };
+    const mlStock = (variation ? variation.available_quantity : item.available_quantity) ?? null;
     if (mlStock == null) return { ok: false, reason: `el ítem ${itemId} no informa stock en ML` };
 
     const sku = getSkuByMlItem(itemId, variationId)
@@ -629,11 +626,6 @@ export async function planMlCancellationMirror(orderItems, accessToken = null, o
       || ml.extractSkuFromItem(item);
     if (!sku) {
       console.warn('[Sync] Espejo: ítem %s de la orden cancelada no tiene SKU, se saltea.', itemId);
-      continue;
-    }
-    // Publi Full: ML repone en su publicación (o en su depósito); TN nunca se descontó por ella.
-    if (mlItemIsInFull(item, variation, sku) || (optionFull === null && isFullMlItem(itemId, variationId, sku))) {
-      console.log('[Sync] Espejo: ítem %s (SKU %s) es de una publi Full, no se toca TN.', itemId, sku);
       continue;
     }
 
@@ -791,11 +783,11 @@ export async function onTiendaNubeOrderCancelled(orderItems, orderId = '', order
       delta: quantity,
       orderId: String(orderId),
       saleItemId,
-      productLabel: 'Cancelación TN',
+      productLabel: out.full ? noMirrorLabel('Cancelación TN') : 'Cancelación TN',
       productDisplay: tnOrderItemDisplay(item),
       source: 'cancelacion',
     });
-    if (out.ok) {
+    if (out.ok && !out.full) {
       console.log('[Sync] TN cancelación %s: SKU %s encolado en ML (taskId %s)', orderId, sku, out.taskId);
     }
   }
@@ -893,6 +885,8 @@ export async function approvePendingReturn(returnId) {
   const quantity = Math.max(1, Number(row.quantity) || 1);
   let mlRestored = false;
   let tnRestored = false;
+  // En Full el stock de ML no se toca: eso no es haber restaurado (con TN caída tiene que seguir pendiente).
+  let mlFull = false;
 
   try {
     const saleItemId = row.variationId ? `${row.itemId}:${row.variationId}` : String(row.itemId);
@@ -908,7 +902,8 @@ export async function approvePendingReturn(returnId) {
       updatedChannel: 'mercadolibre',
     };
     const outMl = await restoreStockMercadoLibre(sku, quantity, auditCtx);
-    mlRestored = outMl.ok;
+    mlFull = outMl.full === true;
+    mlRestored = outMl.ok && !mlFull;
   } catch (e) {
     console.error('approvePendingReturn ML:', e);
   }
@@ -924,7 +919,7 @@ export async function approvePendingReturn(returnId) {
         orderId: String(row.orderId),
         saleItemId,
         sku,
-        productLabel: 'Devolución aprobada',
+        productLabel: mlFull ? noMirrorLabel('Devolución aprobada') : 'Devolución aprobada',
         productDisplay: row.productLabel ?? null,
         quantity,
         updatedChannel: 'tiendanube',

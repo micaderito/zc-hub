@@ -156,6 +156,15 @@ describe('SyncPhoneComponent', () => {
     expect(component.notice()).toContain('Se agregaron 2');
   });
 
+  it('borrar una tarea desde su hoja', async () => {
+    await mount();
+    component.showTask(failedTask);
+    component.confirmDelete.set(true);
+    component.deleteTask(failedTask);
+    expect(spy.deleteTask).toHaveBeenCalledWith(7);
+    expect(component.openTask()).toBeNull();
+  });
+
   it('reintentar una tarea con error', async () => {
     await mount();
     component.retryTask(failedTask);

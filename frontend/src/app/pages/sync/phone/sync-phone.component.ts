@@ -11,7 +11,7 @@ import { CanWriteDirective } from '../../../shared/directives/can-write.directiv
 import { ProductHistoryDialogComponent } from '../../precio-stock/components/product-history-dialog/product-history-dialog.component';
 import { SyncStore } from '../sync.store';
 import {
-  auditSourceLabel, canRetryTask, canRevertAudit, channelLabel, errorMessage, formatDate, returnsFetchMessage,
+  auditSourceLabel, canDeleteTask, canRetryTask, canRevertAudit, channelLabel, errorMessage, formatDate, returnsFetchMessage,
   revertTitle, taskChangeLabel, taskKindLabel, taskStatusLabel,
 } from '../sync.utils';
 
@@ -92,6 +92,7 @@ export class SyncPhoneComponent implements OnInit {
   readonly taskStatusLabel = taskStatusLabel;
   readonly taskChangeLabel = taskChangeLabel;
   readonly canRetryTask = canRetryTask;
+  readonly canDeleteTask = canDeleteTask;
   readonly channelLabel = channelLabel;
   readonly revertTitle = revertTitle;
 
@@ -116,6 +117,9 @@ export class SyncPhoneComponent implements OnInit {
   readonly errorCount = computed(() => this.store.failedTasksCount() + this.stuckCount());
   readonly queueCount = computed(() => Math.max(0, this.store.activeTasksCount() - this.stuckCount()));
   readonly retryingTaskId = signal<number | null>(null);
+  readonly deletingTaskId = signal<number | null>(null);
+  /** La hoja de la tarea está pidiendo confirmar el borrado. */
+  readonly confirmDelete = signal(false);
 
   readonly nothingPending = computed(() =>
     !this.returnsLoading() && this.store.returnsTotal() === 0 && this.errorCount() === 0);
@@ -229,8 +233,29 @@ export class SyncPhoneComponent implements OnInit {
     });
   }
 
+  /** Saca la tarea de la cola sin aplicarla. No cambia nada en ML ni en TN. */
+  deleteTask(task: PendingMlTask): void {
+    if (!canDeleteTask(task)) return;
+    this.deletingTaskId.set(task.id);
+    this.sheetError.set(null);
+    this.sync.deleteTask(task.id).subscribe({
+      next: () => {
+        this.deletingTaskId.set(null);
+        this.openTask.set(null);
+        this.store.invalidateTasks();
+      },
+      error: (e) => {
+        this.deletingTaskId.set(null);
+        this.confirmDelete.set(false);
+        this.sheetError.set(errorMessage(e, 'No se pudo borrar la tarea.'));
+        this.store.invalidateTasks();
+      },
+    });
+  }
+
   showTask(task: PendingMlTask): void {
     this.sheetError.set(null);
+    this.confirmDelete.set(false);
     this.openTask.set(task);
   }
 

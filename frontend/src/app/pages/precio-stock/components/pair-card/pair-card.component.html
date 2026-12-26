@@ -24,21 +24,14 @@
             <i class="ti ti-building-warehouse" aria-hidden="true"></i><span class="chip-name">{{ depositoStock() }} en depósito</span>
           </span>
         }
-        @if (fullStock() != null) {
-          <!-- Publi Full con reserva propia: click abre "Repartir stock con Full". -->
-          <button type="button" class="chip chip-btn chip-brand full-chip" [disabled]="session.isReadOnly()"
-                  (click)="$event.stopPropagation(); editFull.emit()"
-                  title="Publi Full: {{ fullStock() }} u. propias (no sincroniza). Click para repartir el stock.">
-            <i class="ti ti-truck" aria-hidden="true"></i><span class="chip-name">Full {{ fullStock() }}</span>
-          </button>
-        }
-        @if (fullPlan(); as fp) {
-          <!-- Envío a Full por opción de venta: abre el panel (unidades a mandar, "Mandé unidades"). -->
-          <button type="button" class="chip chip-btn chip-brand full-chip" [title]="fp.title"
-                  (click)="$event.stopPropagation(); editFullPlan.emit()">
-            <i class="ti ti-truck" aria-hidden="true"></i><span class="chip-name">{{ fp.label }}</span>
-            @if (fp.editable && !session.isReadOnly()) { <i class="ti ti-pencil" aria-hidden="true"></i> }
-          </button>
+        @if (isFull) {
+          <span class="chip chip-brand full-chip" title="Está en Envíos Full: el stock de Mercado Libre es el de su depósito y no se sincroniza con Tienda Nube">
+            <i class="ti ti-truck" aria-hidden="true"></i><span class="chip-name">Full {{ pair().fullStock ?? displayStockML() }}</span>
+          </span>
+        } @else if (pair().fullStock !== undefined) {
+          <span class="chip chip-brand full-chip" title="Además tiene {{ pair().fullStock }} u. en Envíos Full, en otra publicación: no se sincronizan">
+            <i class="ti ti-truck" aria-hidden="true"></i><span class="chip-name">Full {{ pair().fullStock }}</span>
+          </span>
         }
         <!-- Proveedor (vigente + config de descuento). Click abre el selector; lectura solo lo ve. -->
         <button type="button" class="chip chip-btn supplier-chip" [class.empty]="!supplierLabel()" [disabled]="session.isReadOnly()"
@@ -69,12 +62,12 @@
         <i class="ti ti-history" aria-hidden="true"></i>
       </button>
       @if (alertSku) {
-        <a class="icon-btn" [class.alert-on]="hasAlert()" routerLink="/alertas" [queryParams]="{ tab: 'reglas', sku: alertSku }"
-           (click)="$event.stopPropagation()"
+        <button type="button" class="icon-btn" [class.alert-on]="hasAlert()"
+           (click)="$event.stopPropagation(); editAlert.emit()"
            [title]="hasAlert() ? 'Alerta de stock configurada' : 'Configurar alerta de stock'"
            [attr.aria-label]="hasAlert() ? 'Alerta de stock configurada' : 'Configurar alerta de stock'">
           <i class="ti ti-bell" aria-hidden="true"></i>
-        </a>
+        </button>
       }
       <i class="ti collapse-icon" [class.ti-chevron-up]="!isCollapsed()" [class.ti-chevron-down]="isCollapsed()" aria-hidden="true"></i>
     </div>
@@ -96,23 +89,8 @@
           <span class="k">Stock</span>
           <b class="stock-n num" [class.warn]="!isStockSynced" [class.zero]="displayStockML() === 0">{{ displayStockML() }}</b>
         </div>
-        @if (fullPlan(); as fp) {
-          <!-- Las dos opciones de venta del mismo producto en ML: la que va a Full y la de envío propio. -->
-          <div class="sale-opts" aria-label="Opciones de venta en Mercado Libre">
-            @for (o of fp.options; track o.kind) {
-              <div class="sale-opt" [class.is-full]="o.kind === 'full'" [title]="o.note">
-                <span class="sale-opt-label">
-                  <i class="ti" [class.ti-truck]="o.kind === 'full'" [class.ti-building-store]="o.kind === 'normal'" aria-hidden="true"></i>{{ o.label }}
-                </span>
-                @if (o.price) { <b class="num">{{ o.price }}</b> }
-                @if (o.nextPrice) {
-                  <small class="sale-opt-next" title="Se pone cuando ML recibe la mercadería">→ {{ o.nextPrice }} al activarse</small>
-                } @else {
-                  <small class="sale-opt-note">{{ o.note }}</small>
-                }
-              </div>
-            }
-          </div>
+        @if (isFull) {
+          <small class="full-note">En el depósito de ML (Full)</small>
         }
       </div>
 
@@ -135,7 +113,7 @@
       </div>
 
       <div class="col col-stock" *zcCanWrite>
-        <span class="lbl">Dejar los dos en</span>
+        <span class="lbl">{{ isFull ? 'Stock de Tienda Nube' : 'Dejar los dos en' }}</span>
         <div class="stepper">
           <button type="button" (click)="stepStock(-1)" [disabled]="isPending()" aria-label="Uno menos">−</button>
           <input type="number" min="0" step="1" inputmode="numeric" pattern="[0-9]*" class="input-stock num"
@@ -144,7 +122,7 @@
         </div>
         <button type="button" class="btn-action btn-sync" [class.primary]="!isStockSynced" (click)="syncStock.emit()" [disabled]="isPending()">
           <i class="ti ti-refresh" aria-hidden="true"></i>
-          {{ isPending() ? '…' : 'Sincronizar stock' }}
+          {{ isPending() ? '…' : isFull ? 'Guardar en TN' : 'Sincronizar stock' }}
         </button>
       </div>
     </div>

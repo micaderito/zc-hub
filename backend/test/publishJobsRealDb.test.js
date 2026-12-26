@@ -411,6 +411,8 @@ test(
           { sku: `C-${suffix}`, channel: 'ml', status: 'queued', price: 100, mlTaskId: taskIds[2], itemId: 'MLA-T' },
           { sku: `A-${suffix}`, channel: 'tn', status: 'failed', price: 90, reason: 'bulk TN falló', tnProductId: 1, tnVariantId: 2 },
           { sku: `D-${suffix}`, channel: 'tn', status: 'skipped', reason: 'sin costo cargado' },
+          // La tarea se borró de la cola antes de registrar la aplicación.
+          { sku: `E-${suffix}`, channel: 'ml', status: 'queued', price: 100, mlTaskId: 2147483000, itemId: 'MLA-T' },
         ],
       });
       assert.ok(runId > 0);
@@ -425,11 +427,13 @@ test(
       assert.equal(st(`A-${suffix}`, 'tn').status, 'failed');
       assert.equal(st(`A-${suffix}`, 'tn').price, 90);
       assert.equal(st(`D-${suffix}`, 'tn').status, 'skipped');
+      assert.equal(st(`E-${suffix}`, 'ml').status, 'failed');
+      assert.match(st(`E-${suffix}`, 'ml').reason, /Se borró de la Cola ML/);
 
       const { runs } = await db.listPriceApplyRuns(50, 0);
       const mine = runs.find((r) => r.id === runId);
       assert.equal(mine.createdBy, 'test');
-      assert.deepEqual(mine.counts, { ml: { ok: 1, retrying: 1, failed: 1 }, tn: { failed: 1, skipped: 1 } });
+      assert.deepEqual(mine.counts, { ml: { ok: 1, retrying: 1, failed: 2 }, tn: { failed: 1, skipped: 1 } });
 
       // Reintento: la fila de TN pasa a ok.
       const tnRow = st(`A-${suffix}`, 'tn');
@@ -585,43 +589,94 @@ test(
 );
 
 test(
-  'ml_full_plans: upsert idempotente con el índice parcial, listFullPlans con activos recientes y updateFullPlan con onlyStatus',
-  { skip: hasDb ? false : 'requiere DATABASE_URL (correr con el .env symlinkeado del worktree, o el de backend/)' },
+  'deleteMlTask borra fallidas, pendientes y trabadas, nunca una viva, contra Postgres real',
+  { skip: hasDb ? false : 'requiere DATABASE_URL' },
   async () => {
-    const db = await import('../src/db.js');
+    const { initDb, deleteMlTask, enqueueMlTask, touchMlTaskLock } = await import('../src/db.js');
+    const { markTaskRunning, markTaskFinished } = await import('../src/lib/runningTasks.js');
     const pg = (await import('pg')).default;
     const pool = new pg.Pool({
       connectionString: process.env.DATABASE_URL,
-      ssl: process.env.DATABASE_URL?.includes('supabase') ? { rejectUnauthorized: false } : undefined,
+      ssl: process.env.DATABASE_URL?.includes('supabase') ? { rejectUnauthorized: false } : undefined
     });
-    assert.equal(await db.initDb(), true);
-    const sku = `t-fullplan-${Date.now()}`;
+    assert.equal(await initDb(), true);
+    const suffix = Date.now();
+    const add = async (name, status, lockedAt) => (await pool.query(
+      `INSERT INTO ml_pending_tasks (idempotency_key, kind, item_id, status, locked_at, next_run_at)
+       VALUES ($1, 'stock_ml', 'MLA1', $2, ${lockedAt}, NOW() + INTERVAL '1 day') RETURNING id`,
+      [`t-del-${name}-${suffix}`, status]
+    )).rows[0].id;
+    const ids = [];
     try {
-      const a = await db.upsertFullPlan({ groupKey: 'ml:T', sku, upId: 'MLAU-T', fullItemId: 'MLA-F', normalItemId: null, units: 4, fullPrice: 54100 });
-      assert.equal(a.status, 'planned');
-      assert.equal(a.fullPrice, 54100);
-      // Reintentar el asistente: mismo plan abierto, unidades nuevas, no pisa un id ya conocido con null.
-      const b = await db.upsertFullPlan({ groupKey: 'ml:T', sku, upId: null, fullItemId: null, normalItemId: 'MLA-N', units: 6 });
-      assert.equal(b.id, a.id);
-      assert.deepEqual([b.units, b.upId, b.fullItemId, b.normalItemId], [6, 'MLAU-T', 'MLA-F', 'MLA-N']);
-      assert.equal(b.fullPrice, 54100, 'sin precio nuevo conserva el guardado');
-      assert.ok((await db.updateFullPlan(a.id, { priceAppliedAt: new Date().toISOString() })).priceAppliedAt);
-
-      assert.equal(await db.updateFullPlan(a.id, { units: 9 }, { onlyStatus: ['sent'] }), null, 'onlyStatus no toca otro estado');
-      const sent = await db.updateFullPlan(a.id, { status: 'sent', sentUnits: 6, sentAt: new Date().toISOString() }, { onlyStatus: ['planned'] });
-      assert.equal(sent.status, 'sent');
-      // Enviado: el asistente no le cambia las unidades.
-      assert.equal((await db.upsertFullPlan({ sku, units: 1 })).units, 6);
-
-      await db.updateFullPlan(a.id, { status: 'active', activeAt: new Date().toISOString() });
-      assert.equal((await db.listFullPlans({ open: true, skus: [sku] })).length, 0, 'activo no es abierto');
-      assert.equal((await db.listFullPlans({ open: true, recentActiveDays: 30, skus: [sku] })).length, 1, 'activo reciente sí se lista');
-      // Con el anterior activo, el SKU puede tener otro plan abierto (el índice único es solo de los abiertos).
-      const c = await db.upsertFullPlan({ sku, units: 2 });
-      assert.notEqual(c.id, a.id);
+      const failed = await add('failed', 'failed', 'NULL');
+      const pending = await add('pending', 'pending', 'NULL');
+      const stuck = await add('stuck', 'processing', `NOW() - INTERVAL '1 hour'`);
+      const alive = await add('alive', 'processing', 'NOW()');
+      ids.push(failed, pending, stuck, alive);
+      assert.equal(await deleteMlTask(failed), true);
+      assert.equal(await deleteMlTask(pending), true);
+      assert.equal(await deleteMlTask(stuck), true);
+      assert.equal(await deleteMlTask(alive), false);
+      // Volver a encolarla mientras corre la deja 'pending', pero el worker sigue con ella.
+      assert.equal(await enqueueMlTask({ kind: 'stock_ml', itemId: 'MLA1', idempotencyKey: `t-del-alive-${suffix}` }), alive);
+      assert.equal(await deleteMlTask(alive), false);
+      await pool.query(`UPDATE ml_pending_tasks SET lock_token = 'w1' WHERE id = $1`, [alive]);
+      assert.equal(await touchMlTaskLock(alive, 'w1'), true, 'el latido la sigue cubriendo');
+      await pool.query('UPDATE ml_pending_tasks SET locked_at = NULL WHERE id = $1', [alive]);
+      markTaskRunning(alive);
+      assert.equal(await deleteMlTask(alive), false, 'este proceso la está ejecutando');
+      markTaskFinished(alive);
+      assert.equal(await deleteMlTask(failed), false, 'ya no existe');
+      const left = await pool.query('SELECT id FROM ml_pending_tasks WHERE id = ANY($1)', [ids]);
+      assert.deepEqual(left.rows.map((r) => String(r.id)), [String(alive)]);
     } finally {
-      await pool.query(`DELETE FROM ml_full_plans WHERE sku = $1`, [sku]);
+      await pool.query('DELETE FROM ml_pending_tasks WHERE id = ANY($1)', [ids]);
       await pool.end();
     }
-  },
+  }
+);
+
+test(
+  'Cola ML: volver a encolar una tarea que corre no la da a otro worker ni pierde el valor nuevo, contra Postgres real',
+  { skip: hasDb ? false : 'requiere DATABASE_URL' },
+  async () => {
+    const { initDb, claimNextMlTask, deleteMlTask, enqueueMlTask, touchMlTaskLock, updateMlTaskStatus } = await import('../src/db.js');
+    const pg = (await import('pg')).default;
+    const pool = new pg.Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: process.env.DATABASE_URL?.includes('supabase') ? { rejectUnauthorized: false } : undefined
+    });
+    assert.equal(await initDb(), true);
+    const key = `t-owner-${Date.now()}`;
+    const enqueue = (targetQty) => enqueueMlTask({ kind: 'stock_ml_set', itemId: 'MLA1', targetQty, idempotencyKey: key });
+    const row = async () => (await pool.query('SELECT * FROM ml_pending_tasks WHERE id = $1', [id])).rows[0];
+    let id = null;
+    try {
+      id = await enqueue(1);
+      await pool.query(`UPDATE ml_pending_tasks SET created_at = '2000-01-01' WHERE id = $1`, [id]); // la primera de la cola
+      const a = await claimNextMlTask();
+      assert.equal(a.id, id);
+
+      await enqueue(2);
+      assert.notEqual((await claimNextMlTask())?.id, id, 'la sigue teniendo A');
+      assert.equal(await deleteMlTask(id), false);
+
+      // A termina con error: suelta el lock y la nueva queda lista, sin el error ni el backoff de la vieja.
+      assert.equal(await updateMlTaskStatus(id, 'failed', 'boom', a.lockToken), true);
+      const released = await row();
+      assert.deepEqual([released.status, released.attempts, released.last_error, released.locked_at], ['pending', 0, null, null]);
+      const b = await claimNextMlTask();
+      assert.deepEqual([b.id, b.targetQty], [id, 2]);
+
+      // A ya no es la dueña: ni late, ni la cierra, ni habilita borrarla mientras corre B.
+      assert.equal(await touchMlTaskLock(id, a.lockToken), false);
+      assert.equal(await updateMlTaskStatus(id, 'failed', 'tarde', a.lockToken), false);
+      assert.equal(await deleteMlTask(id), false);
+      assert.equal(await updateMlTaskStatus(id, 'done', null, b.lockToken), true);
+      assert.equal((await row()).status, 'done');
+    } finally {
+      await pool.query('DELETE FROM ml_pending_tasks WHERE id = $1', [id]);
+      await pool.end();
+    }
+  }
 );

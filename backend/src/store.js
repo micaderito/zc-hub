@@ -8,7 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import * as ml from './lib/mercadolibre.js';
 import { getOAuthTokens, setOAuthTokens, hasDatabase } from './db.js';
-import { isFullRow, isFullSku, isFullOptionRow } from './lib/mlFull.js';
+import { isFullRow, mlRowSku } from './lib/mlFull.js';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const TOKENS_FILE = path.join(DATA_DIR, 'tokens.json');
@@ -202,19 +202,12 @@ export function clearTnTokens() {
  */
 const skuToMlItem = new Map();
 const skuToTnVariant = new Map();
+/** SKU → todas sus publicaciones en Full (puede haber más de una, y también una normal). */
+const skuToFullItems = new Map();
 const mlItemKeyToSku = new Map();
-const variantIdToSku = new Map();
-/** Claves `item` / `item:variación` de las publis Full (ver lib/mlFull.js). */
+/** Ids de los ítems de ML que están en Full (lib/mlFull.js). */
 const fullMlKeys = new Set();
-/**
- * Claves de las opciones de venta Full de un User Product compartido (modelo "opción de venta",
- * lib/mlFull.js). Subconjunto de `fullMlKeys`: comparten SKU con la opción normal y, mientras ML no
- * recibe la mercadería, venden del mismo stock con envío propio. Por eso una venta suya se clasifica
- * por la logística del ENVÍO, no por la publicación (ver syncService).
- */
-const fullOptionKeys = new Set();
-/** User Products con una opción de venta Full (modelo "opción de venta", lib/mlFull.js). */
-const fullOptionUps = new Set();
+const variantIdToSku = new Map();
 
 /**
  * Rellena la resolución desde las filas del análisis (mlRows y tnRows con SKU).
@@ -224,23 +217,27 @@ export function setResolutionFromAnalysis(mlRows, tnRows) {
   skuToMlItem.clear();
   skuToTnVariant.clear();
   mlItemKeyToSku.clear();
-  variantIdToSku.clear();
+  skuToFullItems.clear();
   fullMlKeys.clear();
-  fullOptionKeys.clear();
-  fullOptionUps.clear();
+  variantIdToSku.clear();
   for (const row of mlRows || []) {
-    const key = row.variationId ? `${row.itemId}:${row.variationId}` : row.itemId;
-    // Una publi Full nunca es el destino de una venta de TN (tiene su propio stock). Sigue en el
-    // índice inverso para saber de qué SKU es una venta suya, y queda marcada en `fullMlKeys`.
-    if (isFullRow(row)) fullMlKeys.add(key);
-    if (isFullOptionRow(row)) {
-      fullOptionKeys.add(key);
-      if (row.upId) fullOptionUps.add(row.upId);
-    }
+    // Antes de saltear las que no tienen SKU: una venta de esa publicación también la despacha Full.
+    if (isFullRow(row)) fullMlKeys.add(String(row.itemId));
     const sku = (row.sku || '').trim();
     if (!sku) continue;
+    const key = row.variationId ? `${row.itemId}:${row.variationId}` : row.itemId;
     mlItemKeyToSku.set(key, sku);
-    if (!isFullRow(row)) skuToMlItem.set(sku, { itemId: row.itemId, variationId: row.variationId ?? undefined });
+    // Una publicación en Full solo resuelve su SKU si no hay otra que sincronice, y va marcada
+    // (`full`): sirve para el precio, pero su stock no se escribe (ver syncService.js).
+    if (isFullRow(row)) {
+      const baseSku = mlRowSku(row);
+      const entry = { itemId: row.itemId, variationId: row.variationId ?? undefined, full: true };
+      if (!skuToMlItem.has(baseSku)) skuToMlItem.set(baseSku, entry);
+      if (!skuToFullItems.has(baseSku)) skuToFullItems.set(baseSku, []);
+      skuToFullItems.get(baseSku).push(entry);
+    } else {
+      skuToMlItem.set(sku, { itemId: row.itemId, variationId: row.variationId ?? undefined });
+    }
   }
   for (const row of tnRows || []) {
     const sku = (row.sku || '').trim();
@@ -257,11 +254,20 @@ export function setResolutionFromAnalysis(mlRows, tnRows) {
 export function addResolution(entry) {
   const sku = (entry.sku || '').trim();
   if (!sku) return;
-  if (entry.mercadolibre?.itemId && !isFullSku(sku)) {
+  if (entry.mercadolibre?.itemId) {
     const key = entry.mercadolibre.variationId
       ? `${entry.mercadolibre.itemId}:${entry.mercadolibre.variationId}`
       : entry.mercadolibre.itemId;
-    skuToMlItem.set(sku, { itemId: entry.mercadolibre.itemId, variationId: entry.mercadolibre.variationId ?? undefined });
+    // En Full conserva la marca (su stock no se escribe) y no reemplaza a una publicación que sincroniza.
+    const full = isFullMlItem(entry.mercadolibre.itemId);
+    const current = skuToMlItem.get(sku);
+    if (!full || !current || current.full) {
+      skuToMlItem.set(sku, {
+        itemId: entry.mercadolibre.itemId,
+        variationId: entry.mercadolibre.variationId ?? undefined,
+        ...(full ? { full: true } : {}),
+      });
+    }
     mlItemKeyToSku.set(key, sku);
   }
   if (entry.tiendanube?.productId != null && entry.tiendanube?.variantId != null) {
@@ -270,31 +276,25 @@ export function addResolution(entry) {
   }
 }
 
-/**
- * true si el ítem/variación de ML es una publi Full: por la foto del catálogo (logística de ML o
- * sufijo) o, si se pasa, por el SKU. Sin variación, mira la clave del ítem entero.
- */
-export function isFullMlItem(itemId, variationId, sku = null) {
-  if (isFullSku(sku)) return true;
-  if (itemId == null) return false;
-  if (variationId && fullMlKeys.has(`${itemId}:${variationId}`)) return true;
-  return fullMlKeys.has(String(itemId));
+/** true si, según la foto del catálogo, el ítem de ML está en Full. */
+export function isFullMlItem(itemId) {
+  return itemId != null && fullMlKeys.has(String(itemId));
 }
 
-/** true si el User Product tiene una opción de venta Full (su stock propio va por `selling_address`). */
-export function upHasFullOption(upId) {
-  return !!upId && fullOptionUps.has(String(upId));
-}
-
-/** true si el ítem es la opción de venta Full de un User Product compartido (no una `-FULL`). */
-export function isFullOptionMlItem(itemId, variationId = null) {
-  if (itemId == null) return false;
-  if (variationId && fullOptionKeys.has(`${itemId}:${variationId}`)) return true;
-  return fullOptionKeys.has(String(itemId));
-}
-
+/** Publicación de ML del SKU: `{ itemId, variationId, full? }`. Con `full` no se le escribe stock. */
 export function getMlItemBySku(sku) {
   return skuToMlItem.get((sku || '').trim()) || null;
+}
+
+/**
+ * Todas las publicaciones de ML a las que va el precio del SKU: la que sincroniza y las que tenga en
+ * Full. El stock no usa esto: se escribe solo en la de `getMlItemBySku`.
+ */
+export function getMlItemsBySku(sku) {
+  const main = getMlItemBySku(sku);
+  if (!main) return [];
+  const others = skuToFullItems.get((sku || '').trim()) || [];
+  return [main, ...others.filter((f) => String(f.itemId) !== String(main.itemId))];
 }
 
 export function getTnVariantBySku(sku) {

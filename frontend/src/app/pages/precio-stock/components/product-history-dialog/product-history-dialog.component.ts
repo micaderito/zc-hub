@@ -10,7 +10,7 @@ import { TabsComponent, TabDef } from '../../../../shared/components/tabs/tabs.c
 type Channel = 'mercadolibre' | 'tiendanube';
 
 /** Pestaña del diálogo. */
-export type HistoryTab = 'stock' | 'price' | 'full';
+export type HistoryTab = 'stock' | 'price';
 
 /**
  * Un evento de stock. Agrupa las DOS caras del mismo hecho: lo que pasó en el canal donde se vendió
@@ -32,6 +32,8 @@ interface TimelineEvent {
   tnAfter: number | null;
   /** Los dos canales quedaron en números distintos. */
   desync: boolean;
+  /** Pasó con ML en Full: no se espeja, así que no hay nada que comparar ni cara que falte. */
+  full: boolean;
 }
 
 /**
@@ -49,6 +51,13 @@ interface PriceEvent {
 
 /** Ventana para agrupar cambios que no cuelgan de una orden (ej. el "sincronizar stock" manual). */
 const GROUP_WINDOW_MS = 60_000;
+
+/** Movimiento con ML en Full ("Venta ML Full", "Cambio manual (ML en Full)"): lo rotula el backend. */
+const FULL_LABEL = /\bFull\)?$/;
+
+/** Movimiento de una publicación en Full aparte de la que sincroniza: no dice nada del par. */
+const SEPARATE_FULL_LABEL = /\bFull \(otra publicación\)$/;
+const isSeparate = (row: SyncAuditRow) => SEPARATE_FULL_LABEL.test(row.productLabel ?? '');
 
 /**
  * Historial de un producto puntual. El SKU es la unidad que une ML ↔ TN, así que trae los cambios
@@ -104,7 +113,7 @@ const GROUP_WINDOW_MS = 60_000;
                 <div class="hist-summary" [class.desync]="st.desync">
                   <i class="ti" [class.ti-circle-check]="!st.desync" [class.ti-alert-triangle]="st.desync"
                      aria-hidden="true"></i>
-                  <span class="hist-summary-text">{{ st.desync ? 'Desincronizado' : 'Sincronizado' }}</span>
+                  <span class="hist-summary-text">{{ st.full ? 'En Full: no se sincroniza' : st.desync ? 'Desincronizado' : 'Sincronizado' }}</span>
                   <span class="hist-pair">
                     <span class="zc-badge ml">ML</span> {{ st.ml }}
                     <span class="zc-badge tn">TN</span> {{ st.tn }}
@@ -154,7 +163,9 @@ const GROUP_WINDOW_MS = 60_000;
                       }
                       @if (ev.mlAfter !== null && ev.tnAfter !== null) {
                         <span class="hist-state" [class.desync]="ev.desync">
-                          @if (ev.desync) {
+                          @if (ev.full) {
+                            <i class="ti ti-truck" aria-hidden="true"></i> ML {{ ev.mlAfter }} (Full) · TN {{ ev.tnAfter }}
+                          } @else if (ev.desync) {
                             <i class="ti ti-alert-triangle" aria-hidden="true"></i> ML {{ ev.mlAfter }} · TN {{ ev.tnAfter }}
                           } @else {
                             <i class="ti ti-circle-check" aria-hidden="true"></i> {{ ev.mlAfter }} en ambos
@@ -169,36 +180,6 @@ const GROUP_WINDOW_MS = 60_000;
                 <p class="hist-more">Se muestran los {{ stockRows().length }} cambios más recientes de {{ stockTotal() }}.</p>
               }
             }
-          } @else if (activeTab() === 'full') {
-            <p class="hist-full-note">
-              <i class="ti ti-building-warehouse" aria-hidden="true"></i>
-              Publi Full <code>{{ fullSku() }}</code>: tiene su propio stock (la reserva mientras se prepara el envío, después el depósito de ML) y no se sincroniza con Tienda Nube.
-            </p>
-            <ul class="hist-list">
-              @for (ev of fullEvents(); track ev.id) {
-                <li class="hist-row">
-                  <div class="hist-row-main">
-                    <span class="hist-source" [class.manual]="ev.source === 'manual'" [class.externo]="ev.source === 'externo'">{{ ev.label }}</span>
-                    @if (ev.packId) { <span class="hist-order">Venta <code>{{ ev.packId }}</code></span> }
-                    <span class="hist-date">{{ ev.at | date: 'dd/MM/yy HH:mm' }}</span>
-                  </div>
-                  <div class="hist-sides">
-                    <span class="hist-side">
-                      <span class="zc-badge ml">{{ ev.kind === 'stock' ? 'Stock' : 'Precio' }}</span>
-                      <span class="hist-stock">
-                        @if (ev.kind === 'stock') {
-                          {{ ev.before }} <i class="ti ti-arrow-right" aria-hidden="true"></i>
-                          <strong [class.down]="ev.after < (ev.before ?? ev.after)" [class.up]="ev.after > (ev.before ?? ev.after)">{{ ev.after }}</strong>
-                        } @else {
-                          @if (ev.before !== null) { {{ ev.before | currency:'ARS':'symbol':'1.0-0' }} <i class="ti ti-arrow-right" aria-hidden="true"></i> }
-                          <strong>{{ ev.after | currency:'ARS':'symbol':'1.0-0' }}</strong>
-                        }
-                      </span>
-                    </span>
-                  </div>
-                </li>
-              }
-            </ul>
           } @else {
             @if (priceHistoryQuery.isLoading()) {
               <p class="hist-msg">Cargando historial…</p>
@@ -262,6 +243,8 @@ export class ProductHistoryDialogComponent {
    */
   readonly mlStock = input<number | null>(null);
   readonly tnStock = input<number | null>(null);
+  /** ML en Envíos Full: su stock es el de su depósito, así que no hay sincronización que evaluar. */
+  readonly full = input(false);
   /** Pestaña con la que abre: desde Precios conviene abrir directo en la de precio. */
   readonly initialTab = input<HistoryTab>('stock');
   readonly closed = output<void>();
@@ -271,7 +254,7 @@ export class ProductHistoryDialogComponent {
   protected readonly activeTab = computed<HistoryTab>(() => this.chosenTab() ?? this.initialTab());
 
   protected selectTab(key: string): void {
-    this.chosenTab.set(key === 'price' || key === 'full' ? key : 'stock');
+    this.chosenTab.set(key === 'price' ? 'price' : 'stock');
   }
 
   private readonly sync = inject(SyncService);
@@ -289,40 +272,6 @@ export class ProductHistoryDialogComponent {
     staleTime: 30_000,
   }));
 
-  /**
-   * Publi Full del producto (`<SKU>-FULL`): su historial va aparte, en su propia pestaña, porque no
-   * se sincroniza con nadie (mezclarlo con ML↔TN daría "desincronizado" en cada venta suya). La
-   * pestaña aparece solo si tiene movimientos.
-   */
-  protected readonly fullSku = computed(() => (/-FULL$/i.test(this.sku().trim()) ? null : `${this.sku().trim()}-FULL`));
-
-  readonly fullStockQuery = injectQuery<SyncAuditResponse>(() => ({
-    queryKey: ['sync', 'stock-history', this.fullSku()],
-    queryFn: () => firstValueFrom(this.sync.getStockHistoryBySku(this.fullSku()!)),
-    enabled: !!this.fullSku(),
-    staleTime: 30_000,
-  }));
-
-  readonly fullPriceQuery = injectQuery<PriceHistoryResponse>(() => ({
-    queryKey: ['pricing', 'price-history', this.fullSku()],
-    queryFn: () => firstValueFrom(this.pricing.getPriceHistoryBySku(this.fullSku()!)),
-    enabled: !!this.fullSku(),
-    staleTime: 30_000,
-  }));
-
-  /** Stock y precio de la publi Full en una sola línea de tiempo, lo más reciente primero. */
-  protected readonly fullEvents = computed(() => {
-    const stock = (this.fullStockQuery.data()?.rows ?? []).map((r) => ({
-      id: `s${r.id}`, at: r.createdAt, kind: 'stock' as const, label: this.stockLabel(r), source: r.source as string,
-      packId: r.packId || null, before: r.stockBefore as number | null, after: r.stockAfter,
-    }));
-    const price = (this.fullPriceQuery.data()?.rows ?? []).map((r) => ({
-      id: `p${r.id}`, at: r.createdAt, kind: 'price' as const, label: r.productLabel || 'Cambio de precio', source: r.source as string,
-      packId: null, before: r.priceBefore, after: r.priceAfter,
-    }));
-    return [...stock, ...price].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
-  });
-
   protected readonly stockRows = computed<SyncAuditRow[]>(() => this.historyQuery.data()?.rows ?? []);
   protected readonly priceRows = computed<PriceAuditRow[]>(() => this.priceHistoryQuery.data()?.rows ?? []);
   protected readonly stockTotal = computed(() => this.historyQuery.data()?.total ?? 0);
@@ -332,7 +281,6 @@ export class ProductHistoryDialogComponent {
   protected readonly tabs = computed<TabDef[]>(() => [
     { key: 'stock', label: 'Stock', count: this.historyQuery.data() ? this.stockTotal() : undefined },
     { key: 'price', label: 'Precio', count: this.priceHistoryQuery.data() ? this.priceTotal() : undefined },
-    ...(this.fullEvents().length ? [{ key: 'full', label: 'Publi Full', count: this.fullEvents().length }] : []),
   ]);
 
   /**
@@ -352,12 +300,15 @@ export class ProductHistoryDialogComponent {
     let lastTn: number | null = null;
     for (const ev of groups) {
       for (const row of ev.stockRows) {
+        if (isSeparate(row)) continue;
         if (row.updatedChannel === 'mercadolibre') lastMl = row.stockAfter;
         else lastTn = row.stockAfter;
       }
       ev.mlAfter = lastMl;
       ev.tnAfter = lastTn;
-      ev.desync = lastMl !== null && lastTn !== null && lastMl !== lastTn;
+      // Lo dice el rótulo de cada movimiento, así lo de antes de Full (o después) se sigue comparando.
+      ev.full = ev.stockRows.some((r) => FULL_LABEL.test(r.productLabel ?? ''));
+      ev.desync = !ev.full && lastMl !== null && lastTn !== null && lastMl !== lastTn;
     }
 
     return groups.reverse();
@@ -380,7 +331,8 @@ export class ProductHistoryDialogComponent {
       const last = groups[groups.length - 1];
       const fits =
         last &&
-        !last.stockRows.some((r) => r.updatedChannel === row.updatedChannel) &&
+        !isSeparate(row) &&
+        !last.stockRows.some((r) => r.updatedChannel === row.updatedChannel || isSeparate(r)) &&
         (orderKey
           ? orderKey === (last.stockRows[0].packId || last.stockRows[0].orderId || null)
           : !last.packId && last.source === row.source && at - last.startedAt <= GROUP_WINDOW_MS);
@@ -406,6 +358,7 @@ export class ProductHistoryDialogComponent {
         mlAfter: null,
         tnAfter: null,
         desync: false,
+        full: false,
       });
     }
 
@@ -437,7 +390,7 @@ export class ProductHistoryDialogComponent {
    * webhook, y el modal no daba ninguna pista).
    */
   protected missingChannel(ev: TimelineEvent): Channel | null {
-    if (ev.stockRows.length !== 1) return null;
+    if (ev.full || ev.stockRows.length !== 1 || isSeparate(ev.stockRows[0])) return null;
     if (!ev.packId && ev.source !== 'manual') return null;
     return ev.stockRows[0].updatedChannel === 'mercadolibre' ? 'tiendanube' : 'mercadolibre';
   }
@@ -447,14 +400,16 @@ export class ProductHistoryDialogComponent {
    * el dato de catálogo del momento; si no vino, caemos al último valor que arrastra el historial
    * (ver el comentario de `mlStock`/`tnStock`).
    */
-  protected readonly latestState = computed<{ ml: number; tn: number; desync: boolean } | null>(() => {
+  protected readonly latestState = computed<{ ml: number; tn: number; full: boolean; desync: boolean } | null>(() => {
     const ml = this.mlStock();
     const tn = this.tnStock();
-    if (ml !== null && tn !== null) return { ml, tn, desync: ml !== tn };
+    if (ml !== null && tn !== null) return { ml, tn, full: this.full(), desync: !this.full() && ml !== tn };
 
     const newest = this.events()[0];
     if (!newest || newest.mlAfter === null || newest.tnAfter === null) return null;
-    return { ml: newest.mlAfter, tn: newest.tnAfter, desync: newest.mlAfter !== newest.tnAfter };
+    // Quien abre sin datos del catálogo (Precios, Historial) no sabe si está en Full: lo dice el evento.
+    const full = this.full() || newest.full;
+    return { ml: newest.mlAfter, tn: newest.tnAfter, full, desync: !full && newest.mlAfter !== newest.tnAfter };
   });
 
   /**

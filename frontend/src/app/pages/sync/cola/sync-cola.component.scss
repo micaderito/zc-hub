@@ -55,6 +55,10 @@
     color: var(--err);
     font-size: 0.72rem;
   }
+
+  .task-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+  .task-confirm { font-size: 0.72rem; color: var(--text-2); }
+  .danger { color: var(--err); }
 }
 
 @include m.stack-table('.zc-table');

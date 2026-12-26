@@ -43,12 +43,9 @@ export function priceTrend(pairs: { current: number | null; next: number }[]): P
   return { dir, minPct, maxPct };
 }
 
-/**
- * ¿Falta aplicar en algún canal? Lo que ya está en la cola de ML no cuenta como pendiente. La publi
- * Full del producto (si tiene) cuenta: "Aplicar" también le pone su precio.
- */
+/** ¿Falta aplicar en algún canal? Lo que ya está en la cola de ML no cuenta como pendiente. */
 export function isPendingRow(r: PreviewRow): boolean {
-  return (r.pendingMl && !r.mlQueued) || r.pendingTn || (!!r.full?.pending && !r.full.queued);
+  return (r.pendingMl && !r.mlQueued) || r.pendingTn;
 }
 
 /** Filas agrupadas por pack (mismo precio de compra para todos los modelos) + las sueltas. */
