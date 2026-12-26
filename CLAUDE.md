@@ -710,6 +710,11 @@ con 3 disparados de una pedía "3 packs" en vez de 1).
   (repuesto → bajo otra vez) no la esconde para siempre. Se limpia al cerrar el período, mismo
   motivo que `restock_order_overrides`: es del pedido en curso, no config permanente.
 
+**Editar la alerta sin salir de Productos** (2026-12-26): la campanita de cada par (y "Alerta de stock"
+en la hoja del celu) abre `zc-threshold-sheet` ahí mismo —crear, cambiar, silenciar o quitar— en vez de
+ir a `/alertas`. Si las reglas no se pudieron leer, avisa y no abre (ofrecer "Crear" pisaría el umbral
+guardado). En Alertas → Reglas, la fila en edición (la que abre el buscador) también tiene Quitar.
+
 ### Pedidos al proveedor (`/pedidos`): las alertas sugieren, la usuaria decide
 
 "Para reponer" mezclaba avisar con armar el pedido, y el pedido no quedaba guardado. Pero no todo lo

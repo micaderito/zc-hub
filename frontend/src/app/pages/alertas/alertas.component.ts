@@ -82,7 +82,7 @@ export class AlertasComponent {
   }
 
   /**
-   * Atajo desde Productos: /alertas?tab=reglas&sku=XXX abre directo en Reglas con el SKU
+   * Link directo: /alertas?tab=reglas&sku=XXX abre directo en Reglas con el SKU
    * precargado en el buscador (si ya hay una regla, la abre para editar solo — ver el effect
    * de más abajo; si no, queda listo para pegarlo en "Vigilar un producto nuevo").
    */
@@ -180,7 +180,7 @@ export class AlertasComponent {
       });
     });
 
-    // Atajo desde Productos: /alertas?tab=reglas&sku=XXX abre directo en Reglas con el SKU
+    // Link directo: /alertas?tab=reglas&sku=XXX abre directo en Reglas con el SKU
     // precargado en el buscador (dispara el effect de arriba si ya hay una regla; si no, queda
     // listo para pegarlo en "Vigilar un producto nuevo").
     effect(() => {
@@ -229,6 +229,7 @@ export class AlertasComponent {
   async deleteRule(sku: string): Promise<void> {
     await this.alertsSvc.deleteRule(sku);
     this.deletingSku.set(null);
+    if (this.editingSku() === sku) this.editingSku.set(null);
   }
 
   readonly newRuleQuery = signal('');

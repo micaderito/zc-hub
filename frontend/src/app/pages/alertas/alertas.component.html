@@ -146,6 +146,7 @@
                   <td class="actions-cell cell-actions" [class.is-editing]="editingSku() === rule.sku">
                     @if (session.isReadOnly()) {
                     } @else if (editingSku() === rule.sku) {
+                      <button type="button" class="icon-btn danger" title="Quitar" aria-label="Quitar alerta" [disabled]="savingRule()" (click)="deletingSku.set(rule.sku)"><i class="ti ti-trash" aria-hidden="true"></i><span class="btn-txt">Quitar</span></button>
                       <button type="button" class="zc-btn small" (click)="cancelEdit()">Cancelar</button>
                       <button type="button" class="zc-btn primary small" [disabled]="savingRule()" (click)="saveEdit(rule)">Guardar</button>
                     } @else {

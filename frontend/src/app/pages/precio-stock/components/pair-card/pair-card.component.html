@@ -58,12 +58,12 @@
         <i class="ti ti-history" aria-hidden="true"></i>
       </button>
       @if (alertSku) {
-        <a class="icon-btn" [class.alert-on]="hasAlert()" routerLink="/alertas" [queryParams]="{ tab: 'reglas', sku: alertSku }"
-           (click)="$event.stopPropagation()"
+        <button type="button" class="icon-btn" [class.alert-on]="hasAlert()"
+           (click)="$event.stopPropagation(); editAlert.emit()"
            [title]="hasAlert() ? 'Alerta de stock configurada' : 'Configurar alerta de stock'"
            [attr.aria-label]="hasAlert() ? 'Alerta de stock configurada' : 'Configurar alerta de stock'">
           <i class="ti ti-bell" aria-hidden="true"></i>
-        </a>
+        </button>
       }
       <i class="ti collapse-icon" [class.ti-chevron-up]="!isCollapsed()" [class.ti-chevron-down]="isCollapsed()" aria-hidden="true"></i>
     </div>

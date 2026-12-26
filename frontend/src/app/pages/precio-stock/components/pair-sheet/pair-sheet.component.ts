@@ -1,6 +1,5 @@
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
 import { ProductPair } from '../../../../core/services/conflicts.service';
 import { SessionService } from '../../../../core/services/session.service';
 import { CurrencyInputDirective } from '../../../../directives/currency-input.directive';
@@ -20,7 +19,7 @@ import { pairTitle, pairVariant } from '../pair-row/pair-row.component';
 @Component({
   selector: 'zc-pair-sheet',
   standalone: true,
-  imports: [FormsModule, RouterLink, CurrencyInputDirective, BottomSheetComponent, ProductThumbComponent, CanWriteDirective],
+  imports: [FormsModule, CurrencyInputDirective, BottomSheetComponent, ProductThumbComponent, CanWriteDirective],
   styleUrl: './pair-sheet.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -70,9 +69,9 @@ import { pairTitle, pairVariant } from '../pair-row/pair-row.component';
       <div class="ps-links">
         <button type="button" (click)="showHistory.emit()"><i class="ti ti-history" aria-hidden="true"></i> Historial de stock y precio<i class="ti ti-chevron-right ps-chev" aria-hidden="true"></i></button>
         @if (sku()) {
-          <a routerLink="/alertas" [queryParams]="{ tab: 'reglas', sku: sku() }" (click)="closed.emit()">
+          <button type="button" (click)="editAlert.emit()">
             <i class="ti ti-bell" [class.on]="hasAlert()" aria-hidden="true"></i> {{ hasAlert() ? 'Alerta de stock configurada' : 'Configurar alerta de stock' }}<i class="ti ti-chevron-right ps-chev" aria-hidden="true"></i>
-          </a>
+          </button>
         }
         <button type="button" (click)="editSupplier.emit()" [disabled]="session.isReadOnly()">
           <i class="ti ti-building-store" aria-hidden="true"></i> Proveedor · {{ supplierLabel() || 'sin proveedor' }}<i class="ti ti-chevron-right ps-chev" aria-hidden="true"></i>
@@ -100,6 +99,7 @@ export class PairSheetComponent implements OnInit {
   readonly updatePrices = output<void>();
   readonly showHistory = output<void>();
   readonly editSupplier = output<void>();
+  readonly editAlert = output<void>();
 
   readonly title = computed(() => pairTitle(this.pair()));
   readonly sku = computed(() => this.pair().sku || this.pair().ml.sku || this.pair().tn.sku || '');

@@ -205,6 +205,7 @@
                   (syncStock)="syncStock(pair)"
                   (showHistory)="openHistory(pair)"
                   (editSupplier)="openSupplier(pair)"
+                  (editAlert)="openAlert(pair)"
                 />
               }
             </div>
@@ -271,6 +272,7 @@
       (updatePrices)="phoneOpenId.set(null); updatePrices(pair)"
       (showHistory)="phoneOpenId.set(null); openHistory(pair)"
       (editSupplier)="phoneOpenId.set(null); openSupplier(pair)"
+      (editAlert)="phoneOpenId.set(null); openAlert(pair)"
     />
   }
 
@@ -278,6 +280,11 @@
   @if (historySku(); as sku) {
     <zc-product-history-dialog [sku]="sku" [mlStock]="historyStock().ml" [tnStock]="historyStock().tn" [full]="historyStock().full"
                                 (closed)="historySku.set(null)" />
+  }
+
+  <!-- Alerta de stock del producto: crear, cambiar, silenciar o quitar sin salir de Productos -->
+  @if (alertTarget(); as t) {
+    <zc-threshold-sheet [target]="t" [dialog]="true" (saved)="onAlertChanged()" (removed)="onAlertChanged()" (closed)="alertTarget.set(null)" />
   }
 
   @if (supplierEdit(); as se) {
