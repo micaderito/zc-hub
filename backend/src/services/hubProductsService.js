@@ -321,7 +321,16 @@ export function buildHubProducts({ mlRows = [], tnRows = [] } = {}) {
     const sum = (list) => list.reduce((a, r) => a + (Number(r.stock) || 0), 0);
     // Las opciones de un mismo User Product comparten el stock: se cuenta una sola vez.
     const mlListed = rows.filter((r) => r.ml && !r.sameUpOption);
-    const fullRows = mlListed.filter((r) => r.full).map((r) => r.ml);
+    // Las Full se miran sobre todas las filas: si el User Product también tiene una opción normal, la
+    // Full es la `sameUpOption` y no está en `mlListed`.
+    const seenFullUp = new Set();
+    const fullRows = rows.filter((r) => r.ml && r.full).map((r) => r.ml).filter((r) => {
+      if (!r.upId || !r.sku) return true;
+      const k = `${r.upId}|${r.sku}`;
+      if (seenFullUp.has(k)) return false;
+      seenFullUp.add(k);
+      return true;
+    });
     out.push({
       key: g.key,
       name: groupName(mlPubs, tnPubs),

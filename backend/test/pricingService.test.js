@@ -188,6 +188,7 @@ before(async () => {
   mock.module('../src/store.js', {
     exports: {
       getMlItemBySku: (sku) => storeState.mlBySku[sku] || null,
+      getMlItemsBySku: (sku) => (storeState.mlBySku[sku] ? [storeState.mlBySku[sku], ...(storeState.mlBySku[sku].others || [])] : []),
       getTnVariantBySku: (sku) => storeState.tnBySku[sku] || null,
       getResolvedSkus: () => storeState.resolvedSkus,
       setResolutionFromAnalysis: (mlRows, tnRows) => {
@@ -1574,4 +1575,23 @@ test('getMappingState: cada producto trae a qué proveedores se le compra', asyn
   const bySku = Object.fromEntries(state.products.map((p) => [p.sku, p]));
   assert.deepEqual(bySku.LAP.suppliers, ['filgo']);
   assert.deepEqual(bySku.OTRO.suppliers, []);
+});
+
+test('Full: enqueueApply manda el mismo precio a la publicación normal y a la que está en Full', async () => {
+  dbState.costs['30700'] = { sku: '30700', source: 'manual', unitCost: 1000 };
+  storeState.mlBySku['30700'] = { itemId: 'MLA1', others: [{ itemId: 'MLA2', full: true }] };
+  const res = await svc.enqueueApply(['30700'], { ml: true, tn: false });
+  assert.deepEqual(dbState.enqueued.map((t) => t.itemId), ['MLA1', 'MLA2']);
+  assert.equal(dbState.enqueued[0].targetPrice, dbState.enqueued[1].targetPrice);
+  assert.equal(res.enqueuedMl, 2);
+});
+
+test('Full: si solo la publicación en Full tiene otro precio, queda pendiente', () => {
+  const rows = [{ sku: 'A', itemId: 'MLA1', price: 5000 }, { sku: 'A', itemId: 'MLA2', price: 4000, fulfillment: true }];
+  const prices = svc.buildSkuPrices(rows, [], () => ({ itemId: 'MLA1' }), () => null, () => [{ itemId: 'MLA1' }, { itemId: 'MLA2', full: true }]);
+  assert.deepEqual(prices.get('A').mlOthers, [4000]);
+  const cost = { sku: 'A', source: 'manual', unitCost: 1000 };
+  const row = svc.previewRow(cost, DEFAULT_SETTINGS, null, prices.get('A'), { ml: 5000 });
+  assert.equal(row.pendingMl, true);
+  assert.equal(row.currentMl, 4000);
 });

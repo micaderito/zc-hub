@@ -54,6 +54,8 @@ const syncServiceState = {
   /** Lo que devuelve planMlCancellationMirror: los stocks leídos de ML y TN para el espejo. */
   mirrorPlan: { ok: true, items: [] },
   mirrorCalls: 0,
+  logisticKnown: true,
+  onMlPaidCalls: 0,
 };
 
 const syncRouteState = { processClaimResult: { created: 0, skipped: 0 }, pendingReturnCalls: [] };
@@ -119,7 +121,8 @@ before(async () => {
   });
   mock.module('../src/services/syncService.js', {
     exports: {
-      onMercadoLibreOrderPaid: async () => syncServiceState.onMlPaidResults,
+      onMercadoLibreOrderPaid: async () => { syncServiceState.onMlPaidCalls++; return syncServiceState.onMlPaidResults; },
+      isOrderLogisticKnown: async () => syncServiceState.logisticKnown,
       onMercadoLibreOrderCancelled: async (...args) => {
         syncServiceState.onMlCancelledCalls.push(args);
         return syncServiceState.onMlCancelledResults;
@@ -170,6 +173,8 @@ beforeEach(() => {
   dbState.hasPendingReturn = false;
   dbState.salesUpserts = [];
   dbState.upsertSaleError = null;
+  syncServiceState.logisticKnown = true;
+  syncServiceState.onMlPaidCalls = 0;
   mlState.order = null;
   mlState.ordersSearchResult = { results: [] };
   mlState.claim = null;
@@ -710,4 +715,23 @@ test('orden TN no encontrada (getOrder null) no lanza', async () => {
   tnState.order = null;
   const res = await postJson('/tiendanube', { event: 'order/paid', id: 14 });
   assert.equal(res.status, 200);
+});
+
+test('orden paga y ML no contesta el envío: se reintenta sin marcar ni descontar; agotados los reintentos, sigue', async () => {
+  resetShipmentCache();
+  mlState.order = {
+    id: 7801, status: 'paid', date_closed: new Date().toISOString(), shipping: { id: 1 },
+    order_items: [{ item: { id: 'MLA1' }, quantity: 1 }],
+  };
+  syncServiceState.onMlPaidResults = [{ ok: true }];
+  syncServiceState.logisticKnown = false;
+  const claims = () => dbState.claimCalls.filter((c) => c[0] === 'tryClaim' && c[2] === '7801').length;
+  await postJson('/mercadolibre', { topic: 'orders', resource: '/orders/7801' });
+  await waitFor(() => dbState.salesUpserts.some((r) => r.orderId === '7801'));
+  await new Promise((r) => setTimeout(r, 20));
+  await processNextPendingMlOrder();
+  await processNextPendingMlOrder();
+  assert.deepEqual([claims(), syncServiceState.onMlPaidCalls], [0, 0]);
+  await processNextPendingMlOrder();
+  assert.deepEqual([claims(), syncServiceState.onMlPaidCalls], [1, 1]);
 });

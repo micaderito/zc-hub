@@ -593,3 +593,22 @@ test('stock_probe sin contexto: falla explícito en vez de leer cualquier cosa',
   assert.equal(dbState.statusUpdates[0].status, 'failed');
   assert.match(dbState.statusUpdates[0].err, /sin contexto/);
 });
+
+test('stock_ml_set: sin fila en la foto pero en Full según ML → falla sin escribir', async () => {
+  patchState.mlSnapshotRow = null;
+  mlState.item = { id: 'MLA1', available_quantity: 1, shipping: { logistic_type: 'fulfillment' } };
+  let writes = 0;
+  mlState.onUpdateStock = () => { writes++; };
+  await mlTaskQueue.processTask({ id: 40, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 2, attempts: 0 });
+  assert.equal(writes, 0);
+  assert.match(dbState.statusUpdates[0].err, /está en Full/);
+});
+
+test('stock_ml_set: ML no contesta el ítem → falla para reintentar, sin escribir', async () => {
+  mlState.item = null;
+  let writes = 0;
+  mlState.onUpdateStock = () => { writes++; };
+  await mlTaskQueue.processTask({ id: 41, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 2, attempts: 0 });
+  assert.equal(writes, 0);
+  assert.equal(dbState.statusUpdates[0].status, 'failed');
+});

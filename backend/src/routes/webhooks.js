@@ -9,7 +9,8 @@ import {
   onMercadoLibreOrderCancelled,
   onTiendaNubeOrderPaid,
   onTiendaNubeOrderCancelled,
-  planMlCancellationMirror
+  planMlCancellationMirror,
+  isOrderLogisticKnown
 } from '../services/syncService.js';
 import { processClaimToPendingReturns, insertPendingReturnsForOrder } from './sync.js';
 import { isSafeToAutoRestore, getShipmentIdFromOrder } from '../lib/mlShipmentState.js';
@@ -334,6 +335,17 @@ async function processMlOrderPayload(order, orderId, attempt = 0) {
     if (statusDetail && statusDetail.includes('cancel')) return;
     if (await hasOrderProcessingClaimed('mercadolibre', effectiveOrderId, 'restore')) return;
     if (!orderPaidRecently(order)) return;
+    if (await hasOrderProcessingClaimed('mercadolibre', effectiveOrderId, 'deduct')) return;
+    // Sin saber si la despacha Full no se descuenta ni se marca: se reintenta. Agotados los reintentos
+    // decide la foto del catálogo (isFullSale), para no perder el descuento de una venta normal.
+    if (attempt < SHIPMENT_LOOKUP_MAX_ATTEMPTS && !(await isOrderLogisticKnown(order))) {
+      enqueuePendingMlOrder(effectiveOrderId, Date.now(), attempt + 1);
+      console.log(
+        '[Webhook ML] Orden %s paga: no se pudo consultar el envío. Reintento %s/%s en 1 min, sin tocar stock todavía.',
+        effectiveOrderId, attempt + 1, SHIPMENT_LOOKUP_MAX_ATTEMPTS
+      );
+      return;
+    }
     const claimed = await tryClaimOrderProcessing('mercadolibre', effectiveOrderId, 'deduct');
     if (!claimed) return;
     const results = await onMercadoLibreOrderPaid(items, effectiveOrderId, order);

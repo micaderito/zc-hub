@@ -201,3 +201,11 @@ test('Full: solo en ML → only_ml, y no se ofrece para vincular', () => {
   assert.equal(buildHubProducts(catalog)[0].status, 'only_ml');
   assert.deepEqual(linkCandidates(catalog, 'ml'), []);
 });
+
+test('Full: opción normal y opción en Full del mismo User Product → sigue mostrando que está en Full', () => {
+  const up = (id, extra) => ml(id, null, 'A', { format: 'up', upId: 'U1', stock: 3, ...extra });
+  for (const mlRows of [[up('MLA1'), up('MLA2', { fulfillment: true, stock: 9 })], [up('MLA2', { fulfillment: true, stock: 9 }), up('MLA1')]]) {
+    const [g] = buildHubProducts({ mlRows, tnRows: [tn(1, 1, 'A', { stock: 3 })] });
+    assert.deepEqual([g.hasFull, g.fullStock, g.mlStock, g.status], [true, 9, 3, 'linked']);
+  }
+});

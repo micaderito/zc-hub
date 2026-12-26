@@ -26,7 +26,7 @@ import { buildDiscountContext, resolveDiscount, suppliersOf, supplierKeyFromName
 import { patchTnPrice, readTnSnapshotRow, getCatalogRows } from './conflictsService.js';
 import { rememberPriceWrite, forgetPriceWrite, tnPriceEchoKey } from '../lib/stockEcho.js';
 import {
-  getMlItemBySku, getTnVariantBySku, getResolvedSkus, getMlToken, setResolutionFromAnalysis,
+  getMlItemBySku, getMlItemsBySku, getTnVariantBySku, getResolvedSkus, getMlToken, setResolutionFromAnalysis,
 } from '../store.js';
 import { parseSupplierList, parseSupplierCsv } from '../lib/supplierListParser.js';
 import { buildMappingSuggestions } from '../lib/skuMatcher.js';
@@ -88,6 +88,8 @@ export function previewRow(cost, settings, dbSettings, current = {}, overrides =
   const tnOverride = overrides.tn ?? null;
   const mlOverride = overrides.ml ?? null;
   const mlEffective = mlOverride ?? out.ml;
+  // Con más de una publicación (una normal y otra en Full) se muestra la que falta actualizar.
+  const currentMl = [current.ml, ...(current.mlOthers || [])].find((p) => isPending(p, mlEffective)) ?? current.ml;
   return {
     sku: cost.sku,
     label: cost.label ?? null,
@@ -108,11 +110,11 @@ export function previewRow(cost, settings, dbSettings, current = {}, overrides =
     // "Te queda": neto de vender en ML al precio EFECTIVO (el ajustado a mano, si hay uno) — no
     // tiene sentido mostrar el neto de un precio que no es el que en realidad se va a publicar.
     mlNet: round2(mlNetReceived(mlEffective, settings)),
-    currentMl: current.ml ?? null,
+    currentMl: currentMl ?? null,
     currentTn: current.tn ?? null,
     // "Pendiente de aplicar": lo que se aplicaría no coincide con lo que hoy está publicado. Solo
     // si se conoce el publicado — sin publicación (o con precio desconocido) no hay nada que comparar.
-    pendingMl: isPending(current.ml, mlEffective),
+    pendingMl: isPending(currentMl, mlEffective),
     pendingTn: isPending(current.tn, tnOverride ?? out.tn.list),
     // ¿el precio de ML cae en la zona de envío gratis? (para el aviso de zona muerta)
     freeShipping: out.ml > settings.freeShippingThreshold,
@@ -130,9 +132,11 @@ function isPending(published, next) {
  * store.js), no la primera que aparezca: con un SKU repetido, comparar contra otra publicación
  * marcaría pendiente algo que no lo está. Precio 0 en la foto = desconocido. Puro y testeable.
  *
- * @returns {Map<string, { ml: number|null, tn: number|null }>}
+ * `mlOthers`: los precios de las demás publicaciones del SKU (en Full), que también lo reciben.
+ *
+ * @returns {Map<string, { ml: number|null, tn: number|null, mlOthers?: number[] }>}
  */
-export function buildSkuPrices(mlRows = [], tnRows = [], resolveMl = () => null, resolveTn = () => null) {
+export function buildSkuPrices(mlRows = [], tnRows = [], resolveMl = () => null, resolveTn = () => null, resolveAllMl = () => []) {
   const mlByKey = new Map(mlRows.map((r) => [`${r.itemId}:${r.variationId ?? ''}`, r]));
   const tnByKey = new Map(tnRows.map((r) => [`${r.productId}:${r.variantId}`, r]));
   const known = (v) => (Number(v) > 0 ? Number(v) : null);
@@ -143,7 +147,11 @@ export function buildSkuPrices(mlRows = [], tnRows = [], resolveMl = () => null,
     const tn = resolveTn(sku);
     const mlRow = ml ? mlByKey.get(`${ml.itemId}:${ml.variationId ?? ''}`) : null;
     const tnRow = tn ? tnByKey.get(`${tn.productId}:${tn.variantId}`) : null;
-    prices.set(sku, { ml: known(mlRow?.price), tn: known(tnRow?.price) });
+    const mlOthers = resolveAllMl(sku)
+      .filter((t) => t.itemId !== ml?.itemId)
+      .map((t) => known(mlByKey.get(`${t.itemId}:${t.variationId ?? ''}`)?.price))
+      .filter((p) => p != null);
+    prices.set(sku, { ml: known(mlRow?.price), tn: known(tnRow?.price), ...(mlOthers.length ? { mlOthers } : {}) });
   }
   return prices;
 }
@@ -194,7 +202,7 @@ export async function loadCatalogContext() {
     catalogCache = {
       at: Date.now(),
       names: buildSkuNames(mlRows, tnRows),
-      prices: buildSkuPrices(mlRows, tnRows, getMlItemBySku, getTnVariantBySku),
+      prices: buildSkuPrices(mlRows, tnRows, getMlItemBySku, getTnVariantBySku, getMlItemsBySku),
     };
   } catch (e) {
     console.error('[Pricing] no se pudo leer el catálogo:', e.message);
@@ -323,7 +331,7 @@ export async function getPreview(currentBySku = null) {
     // Proveedor vigente (el que manda el costo) y todos a los que se le compra, el vigente primero.
     supplierKey: cost.supplierKey ?? null,
     suppliers: suppliersOf(cost.sku, ctx),
-    mlQueued: queuedItems.has(String(getMlItemBySku(cost.sku)?.itemId ?? '')),
+    mlQueued: getMlItemsBySku(cost.sku).some((t) => queuedItems.has(String(t.itemId))),
     // Nombre de la publicación: en un pack todos los modelos traen la MISMA descripción de la
     // lista (`label`), así que sin esto no hay forma de distinguirlos.
     name: names.get(cost.sku) ?? null,
@@ -425,11 +433,13 @@ export async function enqueueApply(skus, channels = { ml: true, tn: true }, { cr
 
     // ── Mercado Libre: encolar price_ml ──
     if (channels.ml !== false) {
-      const mlItem = getMlItemBySku(sku);
-      if (!mlItem) {
+      // Todas sus publicaciones: las que están en Full llevan el mismo precio.
+      const targets = getMlItemsBySku(sku);
+      if (!targets.length) {
         results.push({ sku, channel: 'ml', ok: false, reason: 'sin ítem de ML mapeado' });
         runItems.push({ sku, channel: 'ml', status: 'skipped', price: mlPrice, reason: 'sin ítem de ML mapeado', productLabel: label });
-      } else {
+      }
+      for (const mlItem of targets) {
         const taskId = await enqueueMlPrice(sku, mlItem.itemId, mlItem.variationId ?? null, mlPrice);
         const ok = taskId != null;
         results.push(ok

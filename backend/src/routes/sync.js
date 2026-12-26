@@ -5,7 +5,7 @@ import * as ml from '../lib/mercadolibre.js';
 import * as tn from '../lib/tiendanube.js';
 import { mlLimiterStats } from '../lib/mlLimiter.js';
 import { getSyncEnabled, setSyncEnabled, getAuditLog, getStockHistoryBySku, getAuditRowById, setAuditReverted, hasDatabase, getPendingReturns, insertPendingReturn, hasPendingReturnForClaimItem, hasPendingReturnForOrderItem, setReturnDismissed, releaseOrderProcessingClaim, getPendingMlTasks, getActiveMlTasks, retryMlTask, deleteMlTask, waitForMlTask } from '../db.js';
-import { onMercadoLibreOrderPaid, onTiendaNubeOrderPaid } from '../services/syncService.js';
+import { onMercadoLibreOrderPaid, onTiendaNubeOrderPaid, isOrderLogisticKnown } from '../services/syncService.js';
 
 export const syncRoutes = Router();
 
@@ -83,11 +83,19 @@ syncRoutes.post('/reprocess-order', async (req, res) => {
       }
       if (Array.isArray(ordersList) && ordersList.length > 0) {
         foundInAnyChannel = true;
+        const orders = [];
         for (const o of ordersList) {
           const orderId = String(o?.id ?? o);
           if (!orderId) continue;
-          await releaseOrderProcessingClaim('mercadolibre', orderId, 'deduct');
           const order = await ml.getOrder(accessToken, orderId);
+          // Antes de tocar nada: sin saber si la despacha Full se podría descontar TN de más.
+          if (order?.order_items?.length && !(await isOrderLogisticKnown(order, { token: accessToken }))) {
+            return res.status(503).json({ error: 'Mercado Libre no contestó quién despacha esta venta. No se tocó el stock; probá de nuevo en unos minutos.' });
+          }
+          orders.push({ orderId, order });
+        }
+        for (const { orderId, order } of orders) {
+          await releaseOrderProcessingClaim('mercadolibre', orderId, 'deduct');
           if (!order?.order_items?.length) continue;
           // onMercadoLibreOrderPaid ya resuelve el SKU de cada ítem (mapeo → order_item.seller_sku → GET item);
           // no duplicar esa resolución acá para no pegarle dos veces a la API de ML por el mismo ítem.

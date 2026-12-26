@@ -4,7 +4,7 @@
  */
 
 import { tokens, getMlToken, addResolution } from '../store.js';
-import { getSkuByMlItem, getSkuByTnVariant, getMlItemBySku, getTnVariantBySku, isFullMlItem } from '../store.js';
+import { getSkuByMlItem, getSkuByTnVariant, getMlItemBySku, getTnVariantBySku, getResolvedSkus, isFullMlItem } from '../store.js';
 import { mlItemInFull, isFullLogistic, orderLogistic } from '../lib/mlFull.js';
 import * as ml from '../lib/mercadolibre.js';
 import * as tn from '../lib/tiendanube.js';
@@ -63,23 +63,37 @@ async function findMlItemForSku(sku) {
 const shipmentLogisticMemo = new Map();
 
 /**
- * Logística del envío de una orden de ML (`fulfillment`, `drop_off`, …), o null si no se pudo saber.
- * Usa la de la orden si la trae; si no, GET /shipments/{id} (memo por envío: no cambia).
+ * Logística del envío de una orden de ML (`fulfillment`, `drop_off`, …). Usa la de la orden si la
+ * trae; si no, GET /shipments/{id} (memo por envío: no cambia). `failed: true` = hay envío pero ML no
+ * contestó, que no es lo mismo que una orden sin envío (`logistic: null`, `failed: false`).
  */
-export async function orderShipmentLogistic(order, deps = {}) {
+async function lookupOrderLogistic(order, deps = {}) {
   const fromOrder = orderLogistic(order);
-  if (fromOrder) return fromOrder;
+  if (fromOrder) return { logistic: fromOrder, failed: false };
   const shipId = order?.shipping?.id;
-  if (!shipId) return null;
-  if (shipmentLogisticMemo.has(String(shipId))) return shipmentLogisticMemo.get(String(shipId));
+  if (!shipId) return { logistic: null, failed: false };
+  if (shipmentLogisticMemo.has(String(shipId))) return { logistic: shipmentLogisticMemo.get(String(shipId)), failed: false };
   const token = deps.token ?? await getMlToken();
-  if (!token) return null;
+  if (!token) return { logistic: null, failed: true };
   const getShipment = deps.getShipment ?? ml.getShipment;
   const ship = await getShipment(token, shipId).catch(() => null);
   const t = ship?.logistic?.type ?? ship?.logistic_type ?? null;
   const out = t ? String(t).toLowerCase() : null;
   if (out) shipmentLogisticMemo.set(String(shipId), out);
-  return out;
+  return { logistic: out, failed: !ship };
+}
+
+/** Logística del envío de una orden de ML, o null si no se pudo saber. */
+export async function orderShipmentLogistic(order, deps = {}) {
+  return (await lookupOrderLogistic(order, deps)).logistic;
+}
+
+/**
+ * false si la orden tiene envío y ML no contestó cuál es su logística. Se pregunta ANTES de marcar la
+ * orden como descontada: decidir a ciegas podría descontar TN por una venta que despachó Full.
+ */
+export async function isOrderLogisticKnown(order, deps = {}) {
+  return !(await lookupOrderLogistic(order, deps)).failed;
 }
 
 /**
@@ -89,7 +103,17 @@ export async function orderShipmentLogistic(order, deps = {}) {
  */
 export async function isFullSale(order, oi, deps = {}) {
   const logistic = await orderShipmentLogistic(order, deps);
-  return logistic ? isFullLogistic(logistic) : isFullMlItem(oi?.item?.id);
+  if (logistic) return isFullLogistic(logistic);
+  // Tras un reinicio el índice está vacío y todo parecería envío propio: se puebla desde la foto.
+  if (getResolvedSkus().length === 0) {
+    try {
+      const { getAnalysis } = await import('./conflictsService.js');
+      await getAnalysis();
+    } catch (e) {
+      console.error('[Sync] No se pudo leer la foto para saber si la venta es de Full:', e.message);
+    }
+  }
+  return isFullMlItem(oi?.item?.id);
 }
 
 /** ID real de la orden ML (order.id); si no vino el payload completo, usa el fallback recibido. */
@@ -561,6 +585,10 @@ const mirrorKey = (itemId, variationId) => `${itemId}|${variationId ?? ''}`;
 export async function planMlCancellationMirror(orderItems, accessToken = null, order = null) {
   const token = accessToken || await getMlToken();
   if (!token) return { ok: false, reason: 'sin token de ML para leer el stock' };
+
+  if (!(await isOrderLogisticKnown(order, { token }))) {
+    return { ok: false, reason: 'no se pudo consultar la logística del envío' };
+  }
 
   const items = [];
   for (const oi of orderItems ?? []) {

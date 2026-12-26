@@ -1653,9 +1653,13 @@ usuaria no usa más Full. Quedan algunas publicaciones hasta que se venda lo que
   Publicaciones (`hasFull`/`fullStock`, `pub.full`, `row.full`). Un par en Full nunca es "Stock distinto",
   su stock total es el de TN y desde Productos se guarda solo TN. Los precios se editan como siempre.
 - **Guardas mínimas** (sin ellas el stock se rompe): una venta despachada por Full no descuenta TN
-  (`isFullSale`, decide el envío de la orden) ni la cancelación/devolución lo restaura; una venta de TN no
-  encola stock para una publicación en Full (`skipFullStock`); la Cola ML se niega a escribirle stock
-  (`FULL_STOCK_ERROR`).
+  (`isFullSale`, decide el envío de la orden; si ML no contesta el envío la orden se reencola sin tocar
+  stock ni marcarla, `isOrderLogisticKnown`, y agotados los reintentos decide la foto) ni la
+  cancelación/devolución lo restaura; una venta de TN no
+  encola stock para una publicación en Full (`skipFullStock`); la Cola ML lee el ítem y se niega a
+  escribirle stock (`FULL_STOCK_ERROR`).
+- **"Aplicar" de Precios** manda el mismo precio a todas las publicaciones del SKU, la normal y las que
+  estén en Full (`getMlItemsBySku`).
 - **Dos opciones de venta del mismo User Product** (las creó el asistente viejo) comparten SKU y stock:
   no son "SKU repetido" (`collapseUpOptions`; `sameUpOption` en Publicaciones).
 - Un SKU que termina en `-FULL` se empareja con su SKU base en TN mientras esté en Full (`mlRowSku`). Al

@@ -65,7 +65,7 @@
       <button type="button" class="link" (click)="applyFailures.set([])">ocultar</button>
     </div>
     <ul class="paf-list">
-      @for (f of applyFailures(); track f.sku + '|' + f.channel) {
+      @for (f of applyFailures(); track $index) {
         <li>
           <span class="sku">{{ f.sku }}</span>
           @if (f.channel) {

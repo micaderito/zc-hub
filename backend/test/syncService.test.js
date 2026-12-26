@@ -764,3 +764,11 @@ test('Full, espejo de cancelación: la despachó Full → se saltea; envío prop
   const own = await syncService.planMlCancellationMirror(lines, 'tok', { id: '961', shipping: { logistic_type: 'drop_off' } });
   assert.equal(own.ok, false);
 });
+
+test('isOrderLogisticKnown: distingue "sin envío" de "ML no contestó"', async () => {
+  const known = (order, getShipment) => syncService.isOrderLogisticKnown(order, { token: 't', getShipment });
+  assert.equal(await known({}, async () => null), true);
+  assert.equal(await known({ shipping: { id: 8801 } }, async () => { throw new Error('429'); }), false);
+  assert.equal(await known({ shipping: { id: 8801 } }, async () => null), false);
+  assert.equal(await known({ shipping: { id: 8801 } }, async () => ({ logistic: { type: 'drop_off' } })), true);
+});

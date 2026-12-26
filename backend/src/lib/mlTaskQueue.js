@@ -104,6 +104,11 @@ export async function processTask(task) {
         return null;
       });
       if (isFullRow(before)) throw new Error(FULL_STOCK_ERROR);
+      // La foto puede faltar o estar vieja (entró a Full con la tarea ya encolada): se confirma contra
+      // ML antes de escribir. Si no contesta, la tarea falla y la cola la reintenta.
+      const current = await ml.getItem(accessToken, itemId);
+      if (!current) throw new Error(`GET item ${itemId} falló`);
+      if (mlItemInFull(current)) throw new Error(FULL_STOCK_ERROR);
 
       // El eco también se anota ANTES del PUT, por la misma carrera: si se anotara recién en
       // patchMlStock (después del PUT), el webhook podría llegar en el medio sin eco disponible y

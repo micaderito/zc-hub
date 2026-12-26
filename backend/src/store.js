@@ -202,6 +202,8 @@ export function clearTnTokens() {
  */
 const skuToMlItem = new Map();
 const skuToTnVariant = new Map();
+/** SKU → todas sus publicaciones en Full (puede haber más de una, y también una normal). */
+const skuToFullItems = new Map();
 const mlItemKeyToSku = new Map();
 /** Ids de los ítems de ML que están en Full (lib/mlFull.js). */
 const fullMlKeys = new Set();
@@ -215,6 +217,7 @@ export function setResolutionFromAnalysis(mlRows, tnRows) {
   skuToMlItem.clear();
   skuToTnVariant.clear();
   mlItemKeyToSku.clear();
+  skuToFullItems.clear();
   fullMlKeys.clear();
   variantIdToSku.clear();
   for (const row of mlRows || []) {
@@ -227,7 +230,10 @@ export function setResolutionFromAnalysis(mlRows, tnRows) {
     if (isFullRow(row)) {
       fullMlKeys.add(String(row.itemId));
       const baseSku = mlRowSku(row);
-      if (!skuToMlItem.has(baseSku)) skuToMlItem.set(baseSku, { itemId: row.itemId, variationId: row.variationId ?? undefined, full: true });
+      const entry = { itemId: row.itemId, variationId: row.variationId ?? undefined, full: true };
+      if (!skuToMlItem.has(baseSku)) skuToMlItem.set(baseSku, entry);
+      if (!skuToFullItems.has(baseSku)) skuToFullItems.set(baseSku, []);
+      skuToFullItems.get(baseSku).push(entry);
     } else {
       skuToMlItem.set(sku, { itemId: row.itemId, variationId: row.variationId ?? undefined });
     }
@@ -268,6 +274,17 @@ export function isFullMlItem(itemId) {
 /** Publicación de ML del SKU: `{ itemId, variationId, full? }`. Con `full` no se le escribe stock. */
 export function getMlItemBySku(sku) {
   return skuToMlItem.get((sku || '').trim()) || null;
+}
+
+/**
+ * Todas las publicaciones de ML a las que va el precio del SKU: la que sincroniza y las que tenga en
+ * Full. El stock no usa esto: se escribe solo en la de `getMlItemBySku`.
+ */
+export function getMlItemsBySku(sku) {
+  const main = getMlItemBySku(sku);
+  if (!main) return [];
+  const others = skuToFullItems.get((sku || '').trim()) || [];
+  return [main, ...others.filter((f) => String(f.itemId) !== String(main.itemId))];
 }
 
 export function getTnVariantBySku(sku) {

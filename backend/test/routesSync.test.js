@@ -48,6 +48,7 @@ const syncServiceState = {
   revertResult: { ok: true },
   onMlPaidResults: [],
   onTnPaidResults: [],
+  logisticKnown: true,
 };
 
 const mlState = {
@@ -78,6 +79,7 @@ before(async () => {
       approvePendingReturn: async () => syncServiceState.approveResult,
       revertSyncAudit: async () => syncServiceState.revertResult,
       isFullSale: async (order) => order?.shipping?.logistic_type === 'fulfillment',
+      isOrderLogisticKnown: async () => syncServiceState.logisticKnown,
       onMercadoLibreOrderPaid: async () => syncServiceState.onMlPaidResults,
       onTiendaNubeOrderPaid: async () => syncServiceState.onTnPaidResults,
     },
@@ -248,6 +250,17 @@ test('POST /reprocess-order: encuentra pack en ML y sincroniza', async () => {
   const body = await res.json();
   assert.equal(res.status, 200);
   assert.equal(body.itemsSynced, 1);
+});
+
+test('POST /reprocess-order: ML no contesta el envío → 503 sin soltar la marca ni descontar', async () => {
+  mlState.pack = { orders: [{ id: 555 }] };
+  mlState.order = { id: 555, order_items: [{ item: { id: 'MLA1' }, quantity: 1 }] };
+  syncServiceState.logisticKnown = false;
+  const releases = dbState.releaseCalls.length;
+  const res = await fetch(`${baseUrl}/reprocess-order`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ packId: '123' }) });
+  syncServiceState.logisticKnown = true;
+  assert.equal(res.status, 503);
+  assert.equal(dbState.releaseCalls.length, releases);
 });
 
 test('POST /reprocess-order: no está en ML, se encuentra en TN', async () => {
