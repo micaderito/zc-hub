@@ -279,7 +279,7 @@ test('ML y TN con el mismo SKU quedan matched; SKU duplicado en ML se agrupa apa
   assert.equal(result.duplicateSkuML.length, 1);
   assert.equal(result.duplicateSkuML[0].sku, 'DUP');
   assert.equal(result.mappings.length, 1);
-  assert.deepEqual(storeState.resolutionCalls.length, 1);
+  assert.equal(storeState.resolutionCalls.length, 2, 'al guardar la foto y al calcular el análisis');
 });
 
 test('varias publicaciones de catálogo creadas juntas no se cuelan por caer en la misma tanda de 20', async () => {
@@ -1242,4 +1242,16 @@ test('Full: los movimientos de un SKU terminado en -FULL se guardan con el SKU d
   mlState.getItemImpl = () => ({ id: 'MLA1', title: 'X', seller_sku: 'A-FULL', price: 1, available_quantity: 9, shipping: { logistic_type: 'fulfillment' } });
   await conflictsService.refreshMlItemInSnapshot('tok', 'MLA1');
   assert.deepEqual(dbState.auditLogs.map((a) => a.sku), ['A']);
+});
+
+test('una publicación que sale de Full por webhook actualiza la resolución sin esperar al análisis', async () => {
+  dbState.hasDb = true;
+  dbState.snapshot = { at: Date.now(), data: {
+    mlRows: [{ ...mlRowOf('MLA1', 'A', 5), fulfillment: true }], tnRows: [tnRowOf(1, 'A')], mlConnected: true, tnConnected: true,
+  } };
+  storeState.resolutionCalls.length = 0;
+  mlState.getItemImpl = () => ({ id: 'MLA1', title: 'X', seller_sku: 'A', price: 1, available_quantity: 5, shipping: { logistic_type: 'xd_drop_off' } });
+  await conflictsService.refreshMlItemInSnapshot('tok', 'MLA1');
+  const { ml, tn } = storeState.resolutionCalls.at(-1);
+  assert.deepEqual([ml[0].itemId, ml[0].fulfillment, tn.length], ['MLA1', undefined, 1]);
 });

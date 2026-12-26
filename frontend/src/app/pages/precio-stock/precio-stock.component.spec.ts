@@ -1008,6 +1008,17 @@ describe('PrecioStockComponent', () => {
       expect(el().querySelector('zc-pair-sheet')).toBeNull();
     });
 
+    it('con varias publicaciones en Full, la fila y la hoja muestran el total', async () => {
+      const a = buildAnalysis();
+      a.matched[1] = { ...a.matched[1], full: true, fullStock: 7 };
+      await createAndLoad(a);
+      const row = el().querySelectorAll('zc-pair-row')[1];
+      expect(row.textContent).toContain('Full 7');
+      (row.querySelector('.pr-main') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(el().querySelector('zc-pair-sheet')!.textContent).toContain('En Envíos Full: 7 u.');
+    });
+
     it('desde la hoja se abre el historial (y la hoja se cierra)', async () => {
       await createAndLoad();
       (el().querySelector('zc-pair-row .pr-main') as HTMLButtonElement).click();

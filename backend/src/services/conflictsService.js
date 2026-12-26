@@ -287,6 +287,9 @@ async function storeSnapshot(data, source = 'parche') {
   const { renames, skipped } = detectSkuRenames(lastSkuIndex, data);
   lastSkuIndex = skuIndex(data);
   memSnapshot = { at: Date.now(), data };
+  // La resolución sale de la foto: si solo se rehiciera al leer el análisis, una publicación que salió de
+  // Full (o entró) por webhook seguiría con la marca vieja y las ventas de TN no descontarían en ML.
+  setResolutionFromAnalysis(data?.mlRows, data?.tnRows);
   if (hasDatabase()) await setAnalysisSnapshot(data);
   for (const s of skipped) {
     console.log(`[SkuRename] ${s.from} → ${s.to.join(', ')}: no se propaga (${s.reason === 'in_use' ? 'el SKU viejo sigue en uso' : 'pasó a varios SKUs distintos'}).`);
