@@ -109,7 +109,7 @@ const FULL_LABEL = /\bFull\)?$/;
                 <div class="hist-summary" [class.desync]="st.desync">
                   <i class="ti" [class.ti-circle-check]="!st.desync" [class.ti-alert-triangle]="st.desync"
                      aria-hidden="true"></i>
-                  <span class="hist-summary-text">{{ full() ? 'En Full: no se sincroniza' : st.desync ? 'Desincronizado' : 'Sincronizado' }}</span>
+                  <span class="hist-summary-text">{{ st.full ? 'En Full: no se sincroniza' : st.desync ? 'Desincronizado' : 'Sincronizado' }}</span>
                   <span class="hist-pair">
                     <span class="zc-badge ml">ML</span> {{ st.ml }}
                     <span class="zc-badge tn">TN</span> {{ st.tn }}
@@ -398,14 +398,16 @@ export class ProductHistoryDialogComponent {
    * el dato de catálogo del momento; si no vino, caemos al último valor que arrastra el historial
    * (ver el comentario de `mlStock`/`tnStock`).
    */
-  protected readonly latestState = computed<{ ml: number; tn: number; desync: boolean } | null>(() => {
+  protected readonly latestState = computed<{ ml: number; tn: number; full: boolean; desync: boolean } | null>(() => {
     const ml = this.mlStock();
     const tn = this.tnStock();
-    if (ml !== null && tn !== null) return { ml, tn, desync: !this.full() && ml !== tn };
+    if (ml !== null && tn !== null) return { ml, tn, full: this.full(), desync: !this.full() && ml !== tn };
 
     const newest = this.events()[0];
     if (!newest || newest.mlAfter === null || newest.tnAfter === null) return null;
-    return { ml: newest.mlAfter, tn: newest.tnAfter, desync: !this.full() && newest.mlAfter !== newest.tnAfter };
+    // Quien abre sin datos del catálogo (Precios, Historial) no sabe si está en Full: lo dice el evento.
+    const full = this.full() || newest.full;
+    return { ml: newest.mlAfter, tn: newest.tnAfter, full, desync: !full && newest.mlAfter !== newest.tnAfter };
   });
 
   /**

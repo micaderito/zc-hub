@@ -384,5 +384,8 @@ describe('ProductHistoryDialogComponent', () => {
     expect(rows[1].textContent).toContain('ML 7 (Full) · TN 4');
     expect(rows[1].textContent).not.toContain('en ambos');
     expect(rows[2].querySelector('.missing')).not.toBeNull();
+    // El resumen, sin los datos del catálogo por input, también sale del último evento.
+    expect(fixture.nativeElement.querySelector('.hist-summary').classList).not.toContain('desync');
+    expect(fixture.nativeElement.querySelector('.hist-summary-text').textContent).toContain('En Full');
   });
 });
