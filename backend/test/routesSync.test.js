@@ -630,3 +630,13 @@ test('POST /register-webhooks: sin TN conectada → 401', async () => {
   assert.equal(res.status, 401);
   delete process.env.WEBHOOK_BASE_URL;
 });
+
+test('processClaimToPendingReturns: una venta que despachó Full no queda como devolución pendiente', async () => {
+  const { processClaimToPendingReturns } = await import('../src/routes/sync.js');
+  mlState.claimReturns = { id: 1, status: 'delivered' };
+  const order = (type) => ({ id: 5, shipping: { logistic_type: type }, order_items: [{ item: { id: 'MLA1', title: 'X' }, quantity: 1 }] });
+  mlState.order = order('fulfillment');
+  assert.deepEqual(await processClaimToPendingReturns('tok', { id: 8, resource_id: 5 }), { created: 0, skipped: 1 });
+  mlState.order = order('drop_off');
+  assert.equal((await processClaimToPendingReturns('tok', { id: 9, resource_id: 5 })).created, 1);
+});

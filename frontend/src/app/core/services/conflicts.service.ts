@@ -51,7 +51,8 @@ export function stockTaskKeys(tasks: ActiveMlTask[]): Set<string> {
 /**
  * Par ML–TN de un mismo SKU. `full`: la publicación de ML está en Envíos Full, así que su stock es el
  * del depósito de ML — no se compara con TN ni se puede cambiar desde el hub. `fullStock`: el par es con
- * la publicación normal (sincroniza como siempre), pero el SKU además tiene esas unidades en Full.
+ * la publicación normal (sincroniza como siempre), pero el SKU además tiene esas unidades en Full;
+ * con `full`, viene solo si hay varias publicaciones en Full y es la suma de todas.
  */
 export interface ProductPair {
   ml: MlRow;

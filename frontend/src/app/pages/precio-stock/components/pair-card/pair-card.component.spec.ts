@@ -98,6 +98,11 @@ describe('PairCardComponent', () => {
     expect(el.querySelector('.btn-sync')?.textContent).toContain('Guardar en TN');
   });
 
+  it('en Full con varias publicaciones: el chip suma las unidades de todas', () => {
+    setInputs({ pair: { ml: makeMlRow({ stock: 4 }), tn: makeTnRow({ stock: 19 }), sku: 'A', full: true, fullStock: 7 }, displayStockML: 4, displayStockTN: 19 });
+    expect(fixture.nativeElement.querySelector('.full-chip')?.textContent).toContain('Full 7');
+  });
+
   it('par normal con unidades aparte en Full: muestra el chip y sigue sincronizando los dos', () => {
     setInputs({ pair: { ml: makeMlRow({ stock: 5 }), tn: makeTnRow({ stock: 5 }), sku: 'A', fullStock: 9 }, displayStockML: 5, displayStockTN: 5 });
     const el: HTMLElement = fixture.nativeElement;

@@ -781,3 +781,38 @@ test('Full: la venta y la cancelación de TN quedan rotuladas en el historial (n
   await syncService.onTiendaNubeOrderCancelled(lines, '970');
   assert.deepEqual(dbState.attributions.map((a) => a.productLabel), ['Venta TN (ML en Full)', 'Cancelación TN (ML en Full)']);
 });
+
+const pendingFull = (id) => ({ id, orderId: '1', saleOrderId: `90${id}`, itemId: 'MLA1', variationId: null, sku: '39045', quantity: 1, status: 'pending' });
+
+test('Full, devolución aprobada: con TN caída sigue pendiente, porque en ML no se restauró nada', async () => {
+  setResolutionFromAnalysis([FULL_ROW], [TN_ROW]);
+  Object.assign(tokens.tiendanube, { access_token: 'tn-token', store_id: '777' });
+  tnFetchState.responder = () => makeRes({ status: 400 });
+  dbState.pendingReturns.set(71, pendingFull(71));
+  await syncService.approvePendingReturn(71);
+  assert.deepEqual(dbState.approvedReturns, []);
+  assert.equal(dbState.orderClaims.has(claimKey('mercadolibre', '9071', 'return_restore')), false);
+});
+
+test('Full, devolución aprobada: suma en TN y queda rotulada (no hay espejo en ML)', async () => {
+  setResolutionFromAnalysis([FULL_ROW], [TN_ROW]);
+  const puts = tnAt(5);
+  dbState.pendingReturns.set(72, pendingFull(72));
+  assert.equal((await syncService.approvePendingReturn(72)).ok, true);
+  assert.deepEqual(puts, [{ stock: 6 }]);
+  assert.deepEqual(dbState.auditLogs.map((a) => a.productLabel), ['Devolución aprobada (ML en Full)']);
+});
+
+test('Full: revertir un movimiento de ML da error en vez de marcarlo revertido', async () => {
+  setResolutionFromAnalysis([FULL_ROW], [TN_ROW]);
+  const result = await syncService.revertSyncAudit({ sku: '39045', quantity: 1, updatedChannel: 'mercadolibre' });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Full/);
+});
+
+test('Full: la venta de un SKU terminado en -FULL queda en el historial del producto', async () => {
+  setResolutionFromAnalysis([{ ...FULL_ROW, sku: '39045-FULL' }], [TN_ROW]);
+  tnAt(5);
+  await paid({ id: '980', shipping: { id: 1, logistic_type: 'fulfillment' } });
+  assert.equal(dbState.attributions[0].sku, '39045');
+});

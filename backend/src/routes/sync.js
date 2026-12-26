@@ -399,6 +399,11 @@ export async function processClaimToPendingReturns(accessToken, claim) {
       skipped++;
       continue;
     }
+    // Lo que despachó Full vuelve al depósito de ML y nunca se descontó de TN: no hay nada que restaurar.
+    if (await isFullSale(order, oi, { token: accessToken })) {
+      skipped++;
+      continue;
+    }
 
     let sku = getSkuByMlItem(itemId, variationId);
     if (!sku) {

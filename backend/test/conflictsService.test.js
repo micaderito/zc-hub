@@ -1223,3 +1223,23 @@ test('Full: rótulo de los cambios externos según qué publicación sincroniza 
   assert.deepEqual(await labelFor({ itemId: 'MLA1', full: true }, tnRefresh), ['Cambio en TN (ML en Full)']);
   assert.deepEqual(await labelFor({ itemId: 'MLA2' }, tnRefresh), ['Cambio en TN']);
 });
+
+test('Full: dos publicaciones en Full del mismo SKU son un solo par, con las unidades de las dos', async () => {
+  const r = await analysisOf(
+    [{ ...mlRowOf('MLA1', 'A', 4), fulfillment: true }, { ...mlRowOf('MLA2', 'A-FULL', 3), fulfillment: true }],
+    [tnRowOf(1, 'A')],
+  );
+  assert.deepEqual([r.matched.length, r.matched[0].full, r.matched[0].fullStock, r.onlyML.length], [1, true, 7, 0]);
+});
+
+test('Full: los movimientos de un SKU terminado en -FULL se guardan con el SKU del producto', async () => {
+  dbState.hasDb = true;
+  dbState.auditLogs.length = 0;
+  dbState.snapshot = { at: Date.now(), data: {
+    mlRows: [{ ...mlRowOf('MLA1', 'A-FULL', 5), fulfillment: true }], tnRows: [], mlConnected: true, tnConnected: true,
+  } };
+  assert.equal((await conflictsService.readMlSnapshotRows('MLA1'))[0].sku, 'A');
+  mlState.getItemImpl = () => ({ id: 'MLA1', title: 'X', seller_sku: 'A-FULL', price: 1, available_quantity: 9, shipping: { logistic_type: 'fulfillment' } });
+  await conflictsService.refreshMlItemInSnapshot('tok', 'MLA1');
+  assert.deepEqual(dbState.auditLogs.map((a) => a.sku), ['A']);
+});

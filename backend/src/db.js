@@ -1843,6 +1843,8 @@ export async function retryMlTask(taskId) {
 }
 
 const DELETED_TASK_REASON = 'Se borró de la Cola ML sin aplicarse';
+/** Tareas borradas a mano: quien esperaba su resultado tiene que ver que no se aplicó, no "no existe". */
+const deletedTaskIds = new Set();
 
 /**
  * Borra una tarea de la cola para no reintentarla más. No toca nada en ML ni en TN.
@@ -1871,7 +1873,9 @@ export async function deleteMlTask(taskId) {
      SELECT id FROM gone`,
     [taskId, MLTASK_STALE_LOCK_MS]
   );
-  return r.rows.length > 0;
+  if (r.rows.length === 0) return false;
+  deletedTaskIds.add(String(taskId));
+  return true;
 }
 
 /** Estado puntual de una tarea (cualquier status, incluido done). */
@@ -1884,6 +1888,9 @@ export async function getMlTaskStatus(taskId) {
        FROM ml_pending_tasks WHERE id = $1`,
       [taskId]
     );
+    if (!r.rows[0] && deletedTaskIds.has(String(taskId))) {
+      return { id: Number(taskId), status: 'failed', lastError: DELETED_TASK_REASON, attempts: 5 };
+    }
     return r.rows[0] ?? null;
   } catch (e) {
     console.error('getMlTaskStatus:', e.message);

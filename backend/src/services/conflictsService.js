@@ -661,19 +661,20 @@ function computeAnalysis({ mlRows: allMlRows = [], tnRows = [], mlConnected = fa
   const skuSetML = new Set(mlRows.map(r => r.sku).filter(Boolean));
 
   // Publicaciones en Full (lib/mlFull.js): se muestran con su producto de TN, marcadas `full`, si
-  // ninguna publicación normal vende ese SKU. No son un SKU repetido ni una desincronización.
-  const normalSkus = new Set(skuSetML);
+  // ninguna publicación normal vende ese SKU. No son un SKU repetido ni una desincronización. Con varias
+  // en Full del mismo SKU, el par es la primera y `fullStock` suma todas.
   const fullStockBySku = fullStockOf(allMlRows);
   for (const row of listed.filter(isFullRow)) {
     const sku = mlRowSku(row);
-    if (sku && normalSkus.has(sku)) continue;
-    const tnItems = sku && !skuSetML.has(sku) ? tnBySku.get(sku) || [] : [];
+    if (sku && skuSetML.has(sku)) continue;
+    const tnItems = sku ? tnBySku.get(sku) || [] : [];
     if (tnItems.length !== 1) {
       onlyML.push(row);
       continue;
     }
     skuSetML.add(sku);
-    matched.push({ ml: row, tn: tnItems[0], sku, full: true });
+    const fullStock = fullStockBySku.get(sku);
+    matched.push({ ml: row, tn: tnItems[0], sku, full: true, ...(fullStock !== (Number(row.stock) || 0) ? { fullStock } : {}) });
   }
   const skuSetTN = new Set(tnRows.map(r => r.sku).filter(Boolean));
 
@@ -842,7 +843,7 @@ export async function readMlSnapshotRows(itemId) {
     if (!snap?.data?.mlRows) return;
     rows = snap.data.mlRows
       .filter((r) => r.itemId === itemId)
-      .map((r) => ({ variationId: r.variationId ?? null, price: r.price ?? null, sku: r.sku ?? null }));
+      .map((r) => ({ variationId: r.variationId ?? null, price: r.price ?? null, sku: mlRowSku(r) || null })); // historial: el SKU del producto
   });
   return rows;
 }
@@ -983,7 +984,7 @@ export function patchTnSku(productId, variantId, sku) {
 function stockChangeLabel(channel, c) {
   if (channel === 'mercadolibre') {
     if (!c.full) return 'Cambio en ML';
-    return fullMoveLabel('Cambio en ML Full', getMlItemBySku(mlRowSku({ sku: c.sku, fulfillment: true })), c.itemId);
+    return fullMoveLabel('Cambio en ML Full', getMlItemBySku(c.sku), c.itemId);
   }
   return getMlItemBySku(c.sku)?.full ? noMirrorLabel('Cambio en TN') : 'Cambio en TN';
 }
@@ -1015,7 +1016,7 @@ function diffStockRows(oldRows, newRows, keyOf, echoKeyOf, displayOf) {
     // no un movimiento de stock.
     if (!old || old.stock === r.stock) continue;
     changes.push({
-      sku: r.sku || old.sku || null,
+      sku: mlRowSku(r) || mlRowSku(old) || null, // el del producto, sin `-FULL`: con ese se lee el historial
       echoKey: echoKeyOf(r),
       productDisplay: displayOf(r),
       stockBefore: old.stock,
@@ -1038,7 +1039,7 @@ function diffPriceRows(oldRows, newRows, keyOf, echoKeyOf) {
     const old = byKey.get(keyOf(r));
     if (!old || !(old.price > 0) || !(r.price > 0) || old.price === r.price) continue;
     changes.push({
-      sku: r.sku || old.sku || null,
+      sku: mlRowSku(r) || mlRowSku(old) || null,
       echoKey: echoKeyOf(r),
       priceBefore: old.price,
       priceAfter: r.price,

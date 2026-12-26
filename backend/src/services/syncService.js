@@ -411,6 +411,9 @@ export async function revertSyncAudit(row) {
     const out = stockIncreased
       ? await deductStockMercadoLibre(sku, quantity)
       : await restoreStockMercadoLibre(sku, quantity);
+    if (out.full) {
+      return { ok: false, error: 'La publicación está en Full: su stock lo maneja Mercado Libre y no se puede revertir desde acá.' };
+    }
     // La actualización en ML se encola y la aplica el worker en segundo plano; esperamos a que
     // termine antes de marcar el registro como revertido (si no, el historial diría "revertido"
     // sin que el stock en ML se haya actualizado todavía).
@@ -462,14 +465,16 @@ export async function onMercadoLibreOrderPaid(orderItems, orderId = '', orderPay
     if (await isFullSale(orderPayload, oi)) {
       console.log('[Sync] ML orden %s: ítem %s SKU=%s la despacha Full, no se toca TN.', orderId, itemId, sku);
       results.push({ itemId, variationId, sku, quantity, ok: true, full: true });
+      // Con el SKU del producto (sin `-FULL`), que es con el que se abre su historial.
+      const baseSku = mlRowSku({ sku, fulfillment: true });
       await recordMlSideMovement({
         itemId,
-        sku,
+        sku: baseSku,
         delta: -quantity,
         orderId: realOrderId,
         packId,
         saleItemId: variationId ? `${itemId}:${variationId}` : String(itemId),
-        productLabel: fullMoveLabel('Venta ML Full', getMlItemBySku(mlRowSku({ sku, fulfillment: true })), itemId),
+        productLabel: fullMoveLabel('Venta ML Full', getMlItemBySku(baseSku), itemId),
         productDisplay: mlOrderItemDisplay(oi),
       });
       continue;
@@ -880,6 +885,8 @@ export async function approvePendingReturn(returnId) {
   const quantity = Math.max(1, Number(row.quantity) || 1);
   let mlRestored = false;
   let tnRestored = false;
+  // En Full el stock de ML no se toca: eso no es haber restaurado (con TN caída tiene que seguir pendiente).
+  let mlFull = false;
 
   try {
     const saleItemId = row.variationId ? `${row.itemId}:${row.variationId}` : String(row.itemId);
@@ -895,7 +902,8 @@ export async function approvePendingReturn(returnId) {
       updatedChannel: 'mercadolibre',
     };
     const outMl = await restoreStockMercadoLibre(sku, quantity, auditCtx);
-    mlRestored = outMl.ok;
+    mlFull = outMl.full === true;
+    mlRestored = outMl.ok && !mlFull;
   } catch (e) {
     console.error('approvePendingReturn ML:', e);
   }
@@ -911,7 +919,7 @@ export async function approvePendingReturn(returnId) {
         orderId: String(row.orderId),
         saleItemId,
         sku,
-        productLabel: 'Devolución aprobada',
+        productLabel: mlFull ? noMirrorLabel('Devolución aprobada') : 'Devolución aprobada',
         productDisplay: row.productLabel ?? null,
         quantity,
         updatedChannel: 'tiendanube',

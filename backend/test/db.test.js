@@ -1215,3 +1215,13 @@ test('recomputeDraftStatus: ambos con error → error', async () => {
   };
   assert.equal(await db.recomputeDraftStatus('d1'), 'error');
 });
+
+test('getMlTaskStatus: una tarea borrada de la cola se informa como fallida, no como inexistente', async () => {
+  state.responder = () => ({ rows: [{ id: 4321 }], rowCount: 1 });
+  await db.deleteMlTask(4321);
+  state.responder = () => ({ rows: [] });
+  const s = await db.getMlTaskStatus(4321);
+  assert.equal(s.status, 'failed');
+  assert.equal(s.attempts, 5);
+  assert.match(s.lastError, /borró/);
+});

@@ -88,3 +88,13 @@ test('isFullMlItem: también reconoce una publicación en Full sin SKU', () => {
   assert.equal(isFullMlItem('MLA9'), true);
   assert.equal(isFullMlItem('MLA8'), false);
 });
+
+test('addResolution: en Full conserva la marca y no reemplaza a la publicación que sincroniza', () => {
+  const full = { sku: 'VIEJO', itemId: 'MLA5', fulfillment: true };
+  setResolutionFromAnalysis([full], []);
+  addResolution({ sku: 'N', mercadolibre: { itemId: 'MLA5' } });
+  assert.equal(getMlItemBySku('N').full, true);
+  setResolutionFromAnalysis([full, { sku: 'N', itemId: 'MLA6' }], []);
+  addResolution({ sku: 'N', mercadolibre: { itemId: 'MLA5' } });
+  assert.equal(getMlItemBySku('N').itemId, 'MLA6');
+});

@@ -258,7 +258,16 @@ export function addResolution(entry) {
     const key = entry.mercadolibre.variationId
       ? `${entry.mercadolibre.itemId}:${entry.mercadolibre.variationId}`
       : entry.mercadolibre.itemId;
-    skuToMlItem.set(sku, { itemId: entry.mercadolibre.itemId, variationId: entry.mercadolibre.variationId ?? undefined });
+    // En Full conserva la marca (su stock no se escribe) y no reemplaza a una publicación que sincroniza.
+    const full = isFullMlItem(entry.mercadolibre.itemId);
+    const current = skuToMlItem.get(sku);
+    if (!full || !current || current.full) {
+      skuToMlItem.set(sku, {
+        itemId: entry.mercadolibre.itemId,
+        variationId: entry.mercadolibre.variationId ?? undefined,
+        ...(full ? { full: true } : {}),
+      });
+    }
     mlItemKeyToSku.set(key, sku);
   }
   if (entry.tiendanube?.productId != null && entry.tiendanube?.variantId != null) {

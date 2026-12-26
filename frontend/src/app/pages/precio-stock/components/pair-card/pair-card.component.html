@@ -26,7 +26,7 @@
         }
         @if (isFull) {
           <span class="chip chip-brand full-chip" title="Está en Envíos Full: el stock de Mercado Libre es el de su depósito y no se sincroniza con Tienda Nube">
-            <i class="ti ti-truck" aria-hidden="true"></i><span class="chip-name">Full {{ displayStockML() }}</span>
+            <i class="ti ti-truck" aria-hidden="true"></i><span class="chip-name">Full {{ pair().fullStock ?? displayStockML() }}</span>
           </span>
         } @else if (pair().fullStock !== undefined) {
           <span class="chip chip-brand full-chip" title="Además tiene {{ pair().fullStock }} u. en Envíos Full, en otra publicación: no se sincronizan">
