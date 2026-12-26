@@ -39,6 +39,7 @@ export function pairVariant(pair: { ml: MlRow; tn: TnRow }): string | null {
             @if (packName()) { <span class="zc-badge busy pr-pack"><i class="ti ti-box" aria-hidden="true"></i>{{ packName() }}</span> }
             @if (depositoStock() > 0) { <span class="zc-badge pr-pack pr-dep" [title]="depositoStock() + ' u. en el depósito Marañón'"><i class="ti ti-building-warehouse" aria-hidden="true"></i>{{ depositoStock() }}</span> }
             @if (pair().full) { <span class="zc-badge pr-pack pr-dep" title="Está en Envíos Full: el stock de ML no se sincroniza"><i class="ti ti-truck" aria-hidden="true"></i>Full</span> }
+            @else if (pair().fullStock !== undefined) { <span class="zc-badge pr-pack pr-dep" title="Además tiene unidades en Envíos Full, en otra publicación"><i class="ti ti-truck" aria-hidden="true"></i>Full {{ pair().fullStock }}</span> }
           </span>
           <span class="pr-prices"><span class="stock-dot ml"></span>{{ money(priceML()) }} · <span class="stock-dot tn"></span>{{ money(priceTN()) }}</span>
           @if (error()) { <span class="pr-err"><i class="ti ti-alert-circle" aria-hidden="true"></i> {{ error() }}</span> }

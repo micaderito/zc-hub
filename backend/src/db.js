@@ -1839,6 +1839,8 @@ export async function retryMlTask(taskId) {
   }
 }
 
+const DELETED_TASK_REASON = 'Se borró de la Cola ML sin aplicarse';
+
 /**
  * Borra una tarea de la cola para no reintentarla más. No toca nada en ML ni en TN.
  *
@@ -1859,7 +1861,7 @@ export async function deleteMlTask(taskId) {
        RETURNING id
      ), marked AS (
        UPDATE price_apply_items
-       SET status = 'failed', reason = 'Se borró de la Cola ML sin aplicarse', updated_at = NOW()
+       SET status = 'failed', reason = '${DELETED_TASK_REASON}', updated_at = NOW()
        WHERE channel = 'ml' AND status = 'queued' AND ml_task_id IN (SELECT id FROM gone)
      )
      SELECT id FROM gone`,
@@ -2206,12 +2208,14 @@ export async function getPriceHistoryBySku(sku, limit = 50, offset = 0) {
 /**
  * Estado efectivo de una fila: TN guarda el suyo; ML queda 'queued' y se resuelve con su tarea de
  * la cola — 'ok' cuando terminó, 'retrying' mientras la cola la sigue reintentando sola y 'failed'
- * recién cuando agotó los intentos (los mismos 5 que mira claimNextMlTask).
+ * recién cuando agotó los intentos (los mismos 5 que mira claimNextMlTask). Las tareas terminadas no se
+ * purgan: si la tarea no está es que se borró de la cola, también si fue antes de registrar el "Aplicar".
  */
 const APPLY_ITEM_STATUS_SQL = `
   CASE
     WHEN i.channel = 'ml' AND i.status = 'queued' THEN
       CASE
+        WHEN t.id IS NULL THEN 'failed'
         WHEN t.status = 'done' THEN 'ok'
         WHEN t.status = 'failed' AND t.attempts >= 5 THEN 'failed'
         WHEN t.status = 'failed' THEN 'retrying'
@@ -2324,7 +2328,9 @@ export async function getPriceApplyItems(runId) {
   try {
     const r = await p.query(
       `SELECT i.id, i.sku, i.channel, ${APPLY_ITEM_STATUS_SQL} AS status, i.price,
-              CASE WHEN i.channel = 'ml' AND i.status = 'queued' THEN t.last_error ELSE i.reason END AS reason,
+              CASE WHEN i.channel = 'ml' AND i.status = 'queued' AND t.id IS NULL THEN '${DELETED_TASK_REASON}'
+                   WHEN i.channel = 'ml' AND i.status = 'queued' THEN t.last_error
+                   ELSE i.reason END AS reason,
               i.product_label AS "productLabel", i.ml_task_id AS "mlTaskId", t.attempts AS "mlAttempts",
               i.item_id AS "itemId", i.variation_id AS "variationId",
               i.tn_product_id AS "tnProductId", i.tn_variant_id AS "tnVariantId",

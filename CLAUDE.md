@@ -1660,6 +1660,10 @@ usuaria no usa más Full. Quedan algunas publicaciones hasta que se venda lo que
   escribirle stock (`FULL_STOCK_ERROR`).
 - **"Aplicar" de Precios** manda el mismo precio a todas las publicaciones del SKU, la normal y las que
   estén en Full (`getMlItemsBySku`).
+- **Par normal + Full**: el par sincroniza con la publicación normal y lleva aparte `fullStock` (las
+  unidades en Full), que es lo que muestra el chip.
+- **Historial**: lo que pasa con ML en Full se rotula al escribirlo (`Venta ML Full`, `Cambio en ML Full`,
+  `… (ML en Full)` con `noMirrorLabel`) y el modal no lo marca desincronizado; lo de antes sí se compara.
 - **Dos opciones de venta del mismo User Product** (las creó el asistente viejo) comparten SKU y stock:
   no son "SKU repetido" (`collapseUpOptions`; `sameUpOption` en Publicaciones).
 - Un SKU que termina en `-FULL` se empareja con su SKU base en TN mientras esté en Full (`mlRowSku`). Al

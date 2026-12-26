@@ -622,6 +622,22 @@ function collapseUpOptions(mlRows) {
   return mlRows.filter((r) => !r.upId || !r.sku || best.get(`${r.upId}|${r.sku}`) === r);
 }
 
+/** SKU → unidades en Full. Las opciones de un mismo User Product comparten el stock: cuentan una vez. */
+function fullStockOf(mlRows) {
+  const out = new Map();
+  const seenUp = new Set();
+  for (const r of mlRows) {
+    const sku = isFullRow(r) ? mlRowSku(r) : '';
+    if (!sku) continue;
+    if (r.upId) {
+      if (seenUp.has(`${r.upId}|${sku}`)) continue;
+      seenUp.add(`${r.upId}|${sku}`);
+    }
+    out.set(sku, (out.get(sku) || 0) + (Number(r.stock) || 0));
+  }
+  return out;
+}
+
 /**
  * Computa el análisis (matched/onlyML/onlyTN/sin-SKU/duplicados) a partir de las filas crudas.
  * Es barato (solo agrupa en memoria), así que corre en cada lectura. También refresca la
@@ -647,6 +663,7 @@ function computeAnalysis({ mlRows: allMlRows = [], tnRows = [], mlConnected = fa
   // Publicaciones en Full (lib/mlFull.js): se muestran con su producto de TN, marcadas `full`, si
   // ninguna publicación normal vende ese SKU. No son un SKU repetido ni una desincronización.
   const normalSkus = new Set(skuSetML);
+  const fullStockBySku = fullStockOf(allMlRows);
   for (const row of listed.filter(isFullRow)) {
     const sku = mlRowSku(row);
     if (sku && normalSkus.has(sku)) continue;
@@ -674,7 +691,9 @@ function computeAnalysis({ mlRows: allMlRows = [], tnRows = [], mlConnected = fa
     }
     if (skuSetTN.has(row.sku)) {
       const tnItem = tnRows.find(r => r.sku === row.sku);
-      matched.push({ ml: row, tn: tnItem, sku: row.sku });
+      // `fullStock`: el par sincroniza con la publicación normal, pero el SKU además tiene unidades en Full.
+      const fullStock = fullStockBySku.get(row.sku);
+      matched.push({ ml: row, tn: tnItem, sku: row.sku, ...(fullStock != null ? { fullStock } : {}) });
     } else {
       onlyML.push(row);
     }
@@ -968,7 +987,7 @@ async function recordStockChanges(channel, changes) {
       source: 'externo',
       actor: 'plataforma',
       sku: c.sku,
-      productLabel: channel === 'mercadolibre' ? 'Cambio en ML' : 'Cambio en TN',
+      productLabel: channel !== 'mercadolibre' ? 'Cambio en TN' : c.full ? 'Cambio en ML Full' : 'Cambio en ML',
       productDisplay: c.productDisplay,
       updatedChannel: channel,
       stockBefore: c.stockBefore,
@@ -992,6 +1011,7 @@ function diffStockRows(oldRows, newRows, keyOf, echoKeyOf, displayOf) {
       productDisplay: displayOf(r),
       stockBefore: old.stock,
       stockAfter: r.stock,
+      ...(isFullRow(r) ? { full: true } : {}),
     });
   }
   return changes;

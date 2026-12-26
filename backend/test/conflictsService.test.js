@@ -1185,3 +1185,16 @@ test('refreshMlItemInSnapshot: la marca de Full sale de la logística, no del in
   await conflictsService.refreshMlItemInSnapshot('tok', 'MLA1');
   assert.equal(dbState.snapshot.data.mlRows.find((r) => r.itemId === 'MLA1').fulfillment, undefined);
 });
+
+test('Full: el par con la publicación normal lleva aparte las unidades en Full (`fullStock`)', async () => {
+  const full = (id, sku, stock, extra) => ({ ...mlRowOf(id, sku, stock), fulfillment: true, ...extra });
+  for (const rows of [
+    [mlRowOf('MLA1', 'A', 5), full('MLA2', 'A-FULL', 9)],
+    [{ ...mlRowOf('MLA1', 'A', 5), upId: 'U1' }, full('MLA2', 'A', 9, { upId: 'U1' }), full('MLA3', 'A', 9, { upId: 'U1' })],
+  ]) {
+    const r = await analysisOf(rows, [tnRowOf(1, 'A', 5)]);
+    assert.equal(r.matched.length, 1);
+    assert.deepEqual([r.matched[0].ml.itemId, r.matched[0].full, r.matched[0].fullStock], ['MLA1', undefined, 9]);
+    assert.equal(r.mappings.length, 1, 'sigue sincronizando');
+  }
+});

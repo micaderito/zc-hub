@@ -25,6 +25,7 @@ import {
 import { buildDiscountContext, resolveDiscount, suppliersOf, supplierKeyFromName, supplierTargets, bulkSupplierTargets } from '../lib/discountResolver.js';
 import { patchTnPrice, readTnSnapshotRow, getCatalogRows } from './conflictsService.js';
 import { rememberPriceWrite, forgetPriceWrite, tnPriceEchoKey } from '../lib/stockEcho.js';
+import { mlRowSku } from '../lib/mlFull.js';
 import {
   getMlItemBySku, getMlItemsBySku, getTnVariantBySku, getResolvedSkus, getMlToken, setResolutionFromAnalysis,
 } from '../store.js';
@@ -140,7 +141,7 @@ export function buildSkuPrices(mlRows = [], tnRows = [], resolveMl = () => null,
   const mlByKey = new Map(mlRows.map((r) => [`${r.itemId}:${r.variationId ?? ''}`, r]));
   const tnByKey = new Map(tnRows.map((r) => [`${r.productId}:${r.variantId}`, r]));
   const known = (v) => (Number(v) > 0 ? Number(v) : null);
-  const skus = new Set([...mlRows, ...tnRows].map((r) => r.sku).filter(Boolean));
+  const skus = new Set([...mlRows.map(mlRowSku), ...tnRows.map((r) => r.sku)].filter(Boolean));
   const prices = new Map();
   for (const sku of skus) {
     const ml = resolveMl(sku);
@@ -169,8 +170,10 @@ export function buildSkuNames(mlRows = [], tnRows = []) {
     names.set(r.sku, join(r.sku, r.productName, r.variantName));
   }
   for (const r of mlRows) {
-    if (!r?.sku || names.has(r.sku)) continue;
-    names.set(r.sku, join(r.sku, r.title, r.variationName));
+    // En Full, el SKU del producto (sin el sufijo -FULL): el mismo con el que se resuelve la publicación.
+    const sku = mlRowSku(r);
+    if (!sku || names.has(sku)) continue;
+    names.set(sku, join(sku, r.title, r.variationName));
   }
   return names;
 }

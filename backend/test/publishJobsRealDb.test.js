@@ -411,6 +411,8 @@ test(
           { sku: `C-${suffix}`, channel: 'ml', status: 'queued', price: 100, mlTaskId: taskIds[2], itemId: 'MLA-T' },
           { sku: `A-${suffix}`, channel: 'tn', status: 'failed', price: 90, reason: 'bulk TN falló', tnProductId: 1, tnVariantId: 2 },
           { sku: `D-${suffix}`, channel: 'tn', status: 'skipped', reason: 'sin costo cargado' },
+          // La tarea se borró de la cola antes de registrar la aplicación.
+          { sku: `E-${suffix}`, channel: 'ml', status: 'queued', price: 100, mlTaskId: 2147483000, itemId: 'MLA-T' },
         ],
       });
       assert.ok(runId > 0);
@@ -425,11 +427,13 @@ test(
       assert.equal(st(`A-${suffix}`, 'tn').status, 'failed');
       assert.equal(st(`A-${suffix}`, 'tn').price, 90);
       assert.equal(st(`D-${suffix}`, 'tn').status, 'skipped');
+      assert.equal(st(`E-${suffix}`, 'ml').status, 'failed');
+      assert.match(st(`E-${suffix}`, 'ml').reason, /Se borró de la Cola ML/);
 
       const { runs } = await db.listPriceApplyRuns(50, 0);
       const mine = runs.find((r) => r.id === runId);
       assert.equal(mine.createdBy, 'test');
-      assert.deepEqual(mine.counts, { ml: { ok: 1, retrying: 1, failed: 1 }, tn: { failed: 1, skipped: 1 } });
+      assert.deepEqual(mine.counts, { ml: { ok: 1, retrying: 1, failed: 2 }, tn: { failed: 1, skipped: 1 } });
 
       // Reintento: la fila de TN pasa a ok.
       const tnRow = st(`A-${suffix}`, 'tn');

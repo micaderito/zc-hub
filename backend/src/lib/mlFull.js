@@ -32,6 +32,14 @@ export function mlRowSku(row) {
   return isFullRow(row) ? sku.replace(/(.)-FULL$/i, '$1') : sku;
 }
 
+/**
+ * Rótulo del historial para un movimiento de TN hecho con ML en Full: ese cambio no se espeja, y sin la
+ * marca el historial lo mostraría como desincronizado. El front la reconoce por el texto.
+ */
+export function noMirrorLabel(label) {
+  return `${label} (ML en Full)`;
+}
+
 /** Logística del envío que trae la orden de ML, o null si no la trae. */
 export function orderLogistic(order) {
   const t = order?.shipping?.logistic_type ?? order?.shipping?.logistic?.type;

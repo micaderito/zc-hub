@@ -32,6 +32,8 @@ interface TimelineEvent {
   tnAfter: number | null;
   /** Los dos canales quedaron en números distintos. */
   desync: boolean;
+  /** Pasó con ML en Full: no se espeja, así que no hay nada que comparar ni cara que falte. */
+  full: boolean;
 }
 
 /**
@@ -49,6 +51,9 @@ interface PriceEvent {
 
 /** Ventana para agrupar cambios que no cuelgan de una orden (ej. el "sincronizar stock" manual). */
 const GROUP_WINDOW_MS = 60_000;
+
+/** Movimiento con ML en Full ("Venta ML Full", "Cambio manual (ML en Full)"): lo rotula el backend. */
+const FULL_LABEL = /\bFull\)?$/;
 
 /**
  * Historial de un producto puntual. El SKU es la unidad que une ML ↔ TN, así que trae los cambios
@@ -154,7 +159,9 @@ const GROUP_WINDOW_MS = 60_000;
                       }
                       @if (ev.mlAfter !== null && ev.tnAfter !== null) {
                         <span class="hist-state" [class.desync]="ev.desync">
-                          @if (ev.desync) {
+                          @if (ev.full) {
+                            <i class="ti ti-truck" aria-hidden="true"></i> ML {{ ev.mlAfter }} (Full) · TN {{ ev.tnAfter }}
+                          } @else if (ev.desync) {
                             <i class="ti ti-alert-triangle" aria-hidden="true"></i> ML {{ ev.mlAfter }} · TN {{ ev.tnAfter }}
                           } @else {
                             <i class="ti ti-circle-check" aria-hidden="true"></i> {{ ev.mlAfter }} en ambos
@@ -287,6 +294,7 @@ export class ProductHistoryDialogComponent {
 
     let lastMl: number | null = null;
     let lastTn: number | null = null;
+    let inFull = false;
     for (const ev of groups) {
       for (const row of ev.stockRows) {
         if (row.updatedChannel === 'mercadolibre') lastMl = row.stockAfter;
@@ -294,7 +302,12 @@ export class ProductHistoryDialogComponent {
       }
       ev.mlAfter = lastMl;
       ev.tnAfter = lastTn;
-      ev.desync = lastMl !== null && lastTn !== null && lastMl !== lastTn;
+      // Un cambio hecho en el panel de TN no dice si ML estaba en Full: vale lo del evento anterior. Lo
+      // demás lo dice su rótulo, así lo de antes de Full (o después) se sigue comparando.
+      const onlyTnPanel = ev.source === 'externo' && ev.stockRows.every((r) => r.updatedChannel === 'tiendanube');
+      if (!onlyTnPanel) inFull = ev.stockRows.some((r) => FULL_LABEL.test(r.productLabel ?? ''));
+      ev.full = inFull;
+      ev.desync = !ev.full && lastMl !== null && lastTn !== null && lastMl !== lastTn;
     }
 
     return groups.reverse();
@@ -343,6 +356,7 @@ export class ProductHistoryDialogComponent {
         mlAfter: null,
         tnAfter: null,
         desync: false,
+        full: false,
       });
     }
 
@@ -374,7 +388,7 @@ export class ProductHistoryDialogComponent {
    * webhook, y el modal no daba ninguna pista).
    */
   protected missingChannel(ev: TimelineEvent): Channel | null {
-    if (ev.stockRows.length !== 1) return null;
+    if (ev.full || ev.stockRows.length !== 1) return null;
     if (!ev.packId && ev.source !== 'manual') return null;
     return ev.stockRows[0].updatedChannel === 'mercadolibre' ? 'tiendanube' : 'mercadolibre';
   }

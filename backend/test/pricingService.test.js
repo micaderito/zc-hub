@@ -1595,3 +1595,9 @@ test('Full: si solo la publicación en Full tiene otro precio, queda pendiente',
   assert.equal(row.pendingMl, true);
   assert.equal(row.currentMl, 4000);
 });
+
+test('Full: una publicación A-FULL sin TN trae el precio y el nombre del SKU A', () => {
+  const rows = [{ sku: 'A-FULL', itemId: 'MLA1', price: 4000, title: 'Agenda', fulfillment: true }];
+  assert.equal(svc.buildSkuPrices(rows, [], (sku) => (sku === 'A' ? { itemId: 'MLA1' } : null)).get('A').ml, 4000);
+  assert.equal(svc.buildSkuNames(rows, []).get('A'), 'Agenda');
+});

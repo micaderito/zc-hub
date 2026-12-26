@@ -772,3 +772,12 @@ test('isOrderLogisticKnown: distingue "sin envío" de "ML no contestó"', async 
   assert.equal(await known({ shipping: { id: 8801 } }, async () => null), false);
   assert.equal(await known({ shipping: { id: 8801 } }, async () => ({ logistic: { type: 'drop_off' } })), true);
 });
+
+test('Full: la venta y la cancelación de TN quedan rotuladas en el historial (no hay espejo)', async () => {
+  setResolutionFromAnalysis([FULL_ROW], [TN_ROW]);
+  tnAt(5);
+  const lines = [{ product_id: 1, variant_id: 11, quantity: 1 }];
+  await syncService.onTiendaNubeOrderPaid(lines, '970');
+  await syncService.onTiendaNubeOrderCancelled(lines, '970');
+  assert.deepEqual(dbState.attributions.map((a) => a.productLabel), ['Venta TN (ML en Full)', 'Cancelación TN (ML en Full)']);
+});

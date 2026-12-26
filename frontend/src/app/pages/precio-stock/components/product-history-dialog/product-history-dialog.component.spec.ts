@@ -365,4 +365,24 @@ describe('ProductHistoryDialogComponent', () => {
     expect(row.querySelector('strong.down')).toBeNull();
     expect(row.querySelector('.ti-arrow-right')).toBeNull();
   });
+
+  it('con ML en Full no marca desincronizado ni "sin cambio"; lo de antes de Full se sigue comparando', async () => {
+    const row = (id: number, o: Partial<SyncAuditRow>) =>
+      stockRow({ id, orderId: '', packId: '', createdAt: `2026-07-1${id}T10:00:00.000Z`, ...o });
+    syncSpy.getStockHistoryBySku.and.returnValue(of({ total: 4, rows: [
+      row(1, { source: 'externo', updatedChannel: 'mercadolibre', productLabel: 'Cambio en ML', stockAfter: 7 }),
+      row(2, { source: 'manual', productLabel: 'Cambio manual', stockAfter: 5 }),
+      row(3, { source: 'manual', productLabel: 'Cambio manual (ML en Full)', stockAfter: 4 }),
+      row(4, { source: 'externo', productLabel: 'Cambio en TN', stockAfter: 3 }),
+    ] }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
+    await createAndLoad();
+
+    const rows = [...fixture.nativeElement.querySelectorAll('.hist-row')] as HTMLElement[];
+    expect(rows.map((r) => r.classList.contains('desync'))).toEqual([false, false, true, false]);
+    expect(rows[1].querySelector('.missing')).toBeNull();
+    expect(rows[1].textContent).toContain('ML 7 (Full) · TN 4');
+    expect(rows[1].textContent).not.toContain('en ambos');
+    expect(rows[2].querySelector('.missing')).not.toBeNull();
+  });
 });

@@ -52,7 +52,7 @@ describe('PairCardComponent', () => {
   });
 
   function setInputs(overrides: {
-    pair?: { ml: MlRow; tn: TnRow; sku?: string; full?: boolean };
+    pair?: { ml: MlRow; tn: TnRow; sku?: string; full?: boolean; fullStock?: number };
     prices?: PairPrices;
     displayStockML?: number;
     displayStockTN?: number;
@@ -96,6 +96,14 @@ describe('PairCardComponent', () => {
     expect(el.querySelector('.full-chip')?.textContent).toContain('Full 24');
     expect(component.stockBadge.label).toBe('En Full');
     expect(el.querySelector('.btn-sync')?.textContent).toContain('Guardar en TN');
+  });
+
+  it('par normal con unidades aparte en Full: muestra el chip y sigue sincronizando los dos', () => {
+    setInputs({ pair: { ml: makeMlRow({ stock: 5 }), tn: makeTnRow({ stock: 5 }), sku: 'A', fullStock: 9 }, displayStockML: 5, displayStockTN: 5 });
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelector('.full-chip')?.textContent).toContain('Full 9');
+    expect(component.stockBadge.label).toBe('Mismo stock');
+    expect(el.querySelector('.btn-sync')?.textContent).not.toContain('Guardar en TN');
   });
 
   it('debería usar el SKU de ML como fallback cuando el par no tiene sku propio', () => {

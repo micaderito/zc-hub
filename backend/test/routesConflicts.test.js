@@ -63,6 +63,7 @@ before(async () => {
       getMlToken: async () => storeState.mlToken,
       addResolution: (e) => storeState.addResolutionCalls.push(e),
       isFullMlItem: (id) => id === 'MLA-FULL',
+      getMlItemBySku: (sku) => (sku === 'SKU-FULL' ? { itemId: 'MLA-FULL', full: true } : null),
     },
   });
   mock.module('../src/services/conflictsService.js', {
@@ -598,4 +599,14 @@ test('POST /update-prices: no se pudo encolar el stock ML (sin DB) → 502, no o
   } finally {
     dbState.enqueueResult = 5;
   }
+});
+
+test('POST /update-prices: con ML en Full el cambio de TN se rotula como no espejado', async () => {
+  storeState.tokens.tiendanube = { access_token: 'tn-tok', store_id: '5' };
+  patchState.tnSnapshotRow = { stock: 10, price: null, sku: 'SKU-FULL' };
+  await fetch(`${baseUrl}/update-prices`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ itemId: 'MLA-FULL', productId: 1, variantId: 2, stockTN: 4 }),
+  });
+  assert.equal(dbState.auditRows[0].productLabel, 'Cambio manual (ML en Full)');
 });

@@ -36,6 +36,8 @@ import { pairTitle, pairVariant } from '../pair-row/pair-row.component';
       }
       @if (pair().full) {
         <p class="ps-note"><i class="ti ti-truck" aria-hidden="true"></i> En Envíos Full: el stock de ML es el de su depósito y no se sincroniza con TN.</p>
+      } @else if (pair().fullStock !== undefined) {
+        <p class="ps-note"><i class="ti ti-truck" aria-hidden="true"></i> Además hay {{ pair().fullStock }} u. en Envíos Full, en otra publicación: no se sincronizan.</p>
       }
       @if (stockQueued()) {
         <p class="ps-note"><i class="ti ti-clock" aria-hidden="true"></i> Hay un cambio de stock en la cola de ML: todavía no se aplicó.</p>

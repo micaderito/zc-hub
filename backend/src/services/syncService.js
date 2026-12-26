@@ -5,7 +5,7 @@
 
 import { tokens, getMlToken, addResolution } from '../store.js';
 import { getSkuByMlItem, getSkuByTnVariant, getMlItemBySku, getTnVariantBySku, getResolvedSkus, isFullMlItem } from '../store.js';
-import { mlItemInFull, isFullLogistic, orderLogistic } from '../lib/mlFull.js';
+import { mlItemInFull, isFullLogistic, orderLogistic, noMirrorLabel } from '../lib/mlFull.js';
 import * as ml from '../lib/mercadolibre.js';
 import * as tn from '../lib/tiendanube.js';
 import { getSyncEnabled, insertAuditLog, insertPriceAudit, attributeStockChangeToSale, getPendingReturnById, setReturnApproved, enqueueMlTask, waitForMlTask, tryClaimOrderProcessing, hasOrderProcessingClaimed } from '../db.js';
@@ -554,7 +554,7 @@ export async function onTiendaNubeOrderPaid(orderItems, orderId = '', orderPaylo
       delta: -quantity,
       orderId: String(orderId),
       saleItemId,
-      productLabel: 'Venta TN',
+      productLabel: out.full ? noMirrorLabel('Venta TN') : 'Venta TN',
       productDisplay: tnOrderItemDisplay(item),
     });
     if (out.ok && !out.full) {
@@ -778,7 +778,7 @@ export async function onTiendaNubeOrderCancelled(orderItems, orderId = '', order
       delta: quantity,
       orderId: String(orderId),
       saleItemId,
-      productLabel: 'Cancelación TN',
+      productLabel: out.full ? noMirrorLabel('Cancelación TN') : 'Cancelación TN',
       productDisplay: tnOrderItemDisplay(item),
       source: 'cancelacion',
     });
