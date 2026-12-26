@@ -612,3 +612,12 @@ test('stock_ml_set: ML no contesta el ítem → falla para reintentar, sin escri
   assert.equal(writes, 0);
   assert.equal(dbState.statusUpdates[0].status, 'failed');
 });
+
+test('mientras corre, la tarea figura en ejecución (no se puede borrar); al terminar deja de figurar', async () => {
+  const { isTaskRunning } = await import('../src/lib/runningTasks.js');
+  let during = null;
+  mlState.onUpdateStock = () => { during = isTaskRunning(50); };
+  await mlTaskQueue.processTask({ id: 50, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 2, attempts: 0 });
+  assert.equal(during, true);
+  assert.equal(isTaskRunning(50), false);
+});

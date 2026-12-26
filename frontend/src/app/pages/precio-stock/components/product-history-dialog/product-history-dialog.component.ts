@@ -55,6 +55,10 @@ const GROUP_WINDOW_MS = 60_000;
 /** Movimiento con ML en Full ("Venta ML Full", "Cambio manual (ML en Full)"): lo rotula el backend. */
 const FULL_LABEL = /\bFull\)?$/;
 
+/** Movimiento de una publicación en Full aparte de la que sincroniza: no dice nada del par. */
+const SEPARATE_FULL_LABEL = /\bFull \(otra publicación\)$/;
+const isSeparate = (row: SyncAuditRow) => SEPARATE_FULL_LABEL.test(row.productLabel ?? '');
+
 /**
  * Historial de un producto puntual. El SKU es la unidad que une ML ↔ TN, así que trae los cambios
  * de los dos canales juntos y ordenados: es la respuesta a "¿qué le pasó a ESTE producto?".
@@ -294,19 +298,16 @@ export class ProductHistoryDialogComponent {
 
     let lastMl: number | null = null;
     let lastTn: number | null = null;
-    let inFull = false;
     for (const ev of groups) {
       for (const row of ev.stockRows) {
+        if (isSeparate(row)) continue;
         if (row.updatedChannel === 'mercadolibre') lastMl = row.stockAfter;
         else lastTn = row.stockAfter;
       }
       ev.mlAfter = lastMl;
       ev.tnAfter = lastTn;
-      // Un cambio hecho en el panel de TN no dice si ML estaba en Full: vale lo del evento anterior. Lo
-      // demás lo dice su rótulo, así lo de antes de Full (o después) se sigue comparando.
-      const onlyTnPanel = ev.source === 'externo' && ev.stockRows.every((r) => r.updatedChannel === 'tiendanube');
-      if (!onlyTnPanel) inFull = ev.stockRows.some((r) => FULL_LABEL.test(r.productLabel ?? ''));
-      ev.full = inFull;
+      // Lo dice el rótulo de cada movimiento, así lo de antes de Full (o después) se sigue comparando.
+      ev.full = ev.stockRows.some((r) => FULL_LABEL.test(r.productLabel ?? ''));
       ev.desync = !ev.full && lastMl !== null && lastTn !== null && lastMl !== lastTn;
     }
 
@@ -330,7 +331,8 @@ export class ProductHistoryDialogComponent {
       const last = groups[groups.length - 1];
       const fits =
         last &&
-        !last.stockRows.some((r) => r.updatedChannel === row.updatedChannel) &&
+        !isSeparate(row) &&
+        !last.stockRows.some((r) => r.updatedChannel === row.updatedChannel || isSeparate(r)) &&
         (orderKey
           ? orderKey === (last.stockRows[0].packId || last.stockRows[0].orderId || null)
           : !last.packId && last.source === row.source && at - last.startedAt <= GROUP_WINDOW_MS);
@@ -388,7 +390,7 @@ export class ProductHistoryDialogComponent {
    * webhook, y el modal no daba ninguna pista).
    */
   protected missingChannel(ev: TimelineEvent): Channel | null {
-    if (ev.full || ev.stockRows.length !== 1) return null;
+    if (ev.full || ev.stockRows.length !== 1 || isSeparate(ev.stockRows[0])) return null;
     if (!ev.packId && ev.source !== 'manual') return null;
     return ev.stockRows[0].updatedChannel === 'mercadolibre' ? 'tiendanube' : 'mercadolibre';
   }

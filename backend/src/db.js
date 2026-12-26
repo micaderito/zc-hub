@@ -7,6 +7,7 @@
 import pg from 'pg';
 import { hashPassword } from './lib/authTokens.js';
 import { wakeQueue } from './lib/queuePolling.js';
+import { isTaskRunning } from './lib/runningTasks.js';
 
 const { Pool } = pg;
 
@@ -1691,14 +1692,16 @@ export async function claimNextMlTask() {
 /**
  * Latido del worker sobre la tarea que está procesando: refresca `locked_at` para que otro worker
  * (o este mismo tras un reinicio) no la dé por abandonada mientras sigue viva. No toca `updated_at`
- * para no mover la columna "Actualizado" que ve la usuaria en la UI cada 30s.
+ * para no mover la columna "Actualizado" que ve la usuaria en la UI cada 30s. Una 'pending' con lock
+ * es una que se volvió a encolar mientras corría: el worker sigue con ella, así que también late.
  */
 export async function touchMlTaskLock(taskId) {
   const p = getPool();
   if (!p) return false;
   try {
     const r = await p.query(
-      `UPDATE ml_pending_tasks SET locked_at = NOW() WHERE id = $1 AND status = 'processing'`,
+      `UPDATE ml_pending_tasks SET locked_at = NOW()
+       WHERE id = $1 AND locked_at IS NOT NULL AND status IN ('processing', 'pending')`,
       [taskId]
     );
     return (r.rowCount ?? 0) > 0;
@@ -1844,19 +1847,20 @@ const DELETED_TASK_REASON = 'Se borró de la Cola ML sin aplicarse';
 /**
  * Borra una tarea de la cola para no reintentarla más. No toca nada en ML ni en TN.
  *
- * Solo lo que no está corriendo: 'failed', 'pending' o 'processing' con el lock vencido (mismo
- * criterio que `retryMlTask`). Si la tarea era de un "Aplicar" de Precios, esa fila queda como
+ * Solo lo que no está corriendo: ni en este proceso (`isTaskRunning`) ni, según el lock, en otro. El
+ * lock se mira también en las 'pending': volver a encolar una tarea que está corriendo la deja
+ * 'pending' con su lock puesto, y el worker todavía puede escribir en ML. Si la tarea era de un "Aplicar" de Precios, esa fila queda como
  * fallida: sin la tarea, su estado se leería "en cola" para siempre (APPLY_ITEM_STATUS_SQL).
  */
 export async function deleteMlTask(taskId) {
   const p = getPool();
-  if (!p) return false;
+  if (!p || isTaskRunning(taskId)) return false;
   const r = await p.query(
     `WITH gone AS (
        DELETE FROM ml_pending_tasks
        WHERE id = $1
-         AND (status IN ('failed', 'pending')
-              OR (status = 'processing' AND locked_at IS NOT NULL
+         AND ((status IN ('failed', 'pending') AND locked_at IS NULL)
+              OR (status IN ('failed', 'pending', 'processing')
                   AND locked_at < NOW() - ($2::int * INTERVAL '1 millisecond')))
        RETURNING id
      ), marked AS (

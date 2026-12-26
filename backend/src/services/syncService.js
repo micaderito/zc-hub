@@ -5,7 +5,7 @@
 
 import { tokens, getMlToken, addResolution } from '../store.js';
 import { getSkuByMlItem, getSkuByTnVariant, getMlItemBySku, getTnVariantBySku, getResolvedSkus, isFullMlItem } from '../store.js';
-import { mlItemInFull, isFullLogistic, orderLogistic, noMirrorLabel } from '../lib/mlFull.js';
+import { mlItemInFull, isFullLogistic, orderLogistic, noMirrorLabel, fullMoveLabel, mlRowSku } from '../lib/mlFull.js';
 import * as ml from '../lib/mercadolibre.js';
 import * as tn from '../lib/tiendanube.js';
 import { getSyncEnabled, insertAuditLog, insertPriceAudit, attributeStockChangeToSale, getPendingReturnById, setReturnApproved, enqueueMlTask, waitForMlTask, tryClaimOrderProcessing, hasOrderProcessingClaimed } from '../db.js';
@@ -469,7 +469,7 @@ export async function onMercadoLibreOrderPaid(orderItems, orderId = '', orderPay
         orderId: realOrderId,
         packId,
         saleItemId: variationId ? `${itemId}:${variationId}` : String(itemId),
-        productLabel: 'Venta ML Full',
+        productLabel: fullMoveLabel('Venta ML Full', getMlItemBySku(mlRowSku({ sku, fulfillment: true })), itemId),
         productDisplay: mlOrderItemDisplay(oi),
       });
       continue;

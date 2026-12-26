@@ -14,6 +14,7 @@ import {
   addResolution,
   getMlItemBySku,
   getMlItemsBySku,
+  isFullMlItem,
   getTnVariantBySku,
   getResolvedSkus,
   getSkuByMlItem,
@@ -80,4 +81,10 @@ test('getMlItemsBySku: la normal primero y después las que están en Full, sin 
   setResolutionFromAnalysis(full, []);
   assert.deepEqual(getMlItemsBySku('A').map((t) => t.itemId), ['MLA2', 'MLA3']);
   assert.deepEqual(getMlItemsBySku('NADA'), []);
+});
+
+test('isFullMlItem: también reconoce una publicación en Full sin SKU', () => {
+  setResolutionFromAnalysis([{ sku: null, itemId: 'MLA9', fulfillment: true }, { sku: null, itemId: 'MLA8' }], []);
+  assert.equal(isFullMlItem('MLA9'), true);
+  assert.equal(isFullMlItem('MLA8'), false);
 });

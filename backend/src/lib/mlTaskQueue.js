@@ -26,6 +26,7 @@ import { getMlToken, tokens } from '../store.js';
 import * as ml from './mercadolibre.js';
 import * as tn from './tiendanube.js';
 import { mlItemInFull, isFullRow } from './mlFull.js';
+import { markTaskRunning, markTaskFinished } from './runningTasks.js';
 
 import { startQueuePolling, stopQueuePolling, QUEUE_POLL_MS, QUEUE_IDLE_MAX_MS } from './queuePolling.js';
 
@@ -44,6 +45,7 @@ export async function processTask(task) {
     touchMlTaskLock(id).catch(e => console.error('[MLQueue] touchMlTaskLock:', e.message));
   }, MLTASK_HEARTBEAT_MS);
   heartbeat.unref?.();
+  markTaskRunning(id);
 
   try {
     if (kind === 'stock_ml') {
@@ -290,6 +292,7 @@ export async function processTask(task) {
     console.warn(`[MLQueue] Tarea ${id} (${kind}) falló (intento ${attempts + 1}): ${msg}`);
   } finally {
     clearInterval(heartbeat);
+    markTaskFinished(id);
   }
 }
 

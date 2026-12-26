@@ -232,7 +232,7 @@ botón Reintentar; `retryMlTask` acepta `failed` o `processing` con lock vencido
 
 **Borrar una tarea** (2026-12-26, `DELETE /api/sync/pending-tasks/:id`, `deleteMlTask`): botón
 **Borrar** al lado de Reintentar (pide confirmar; solo admin), para lo que ya no se quiere aplicar. Vale
-para `failed`, `pending` y `processing` con lock vencido; una viva da 409. No escribe nada en ML ni TN.
+para `failed`, `pending` y `processing` con lock vencido; una viva da 409 (también si se volvió a encolar mientras corría, `runningTasks.js`). No escribe nada en ML ni TN.
 Si era de un "Aplicar" de Precios, esa fila queda como fallida ("Se borró de la Cola ML sin aplicarse").
 
 ### Depósito Marañón: stock aparte de ML/TN
@@ -1662,7 +1662,8 @@ usuaria no usa más Full. Quedan algunas publicaciones hasta que se venda lo que
   estén en Full (`getMlItemsBySku`).
 - **Par normal + Full**: el par sincroniza con la publicación normal y lleva aparte `fullStock` (las
   unidades en Full), que es lo que muestra el chip.
-- **Historial**: lo que pasa con ML en Full se rotula al escribirlo (`Venta ML Full`, `Cambio en ML Full`,
+- **Historial**: lo que se mueve en una publicación en Full aparte de la que sincroniza va como
+  `… Full (otra publicación)` y no cambia el estado del par. Lo que pasa con ML en Full se rotula al escribirlo (`Venta ML Full`, `Cambio en ML Full`,
   `… (ML en Full)` con `noMirrorLabel`) y el modal no lo marca desincronizado; lo de antes sí se compara.
 - **Dos opciones de venta del mismo User Product** (las creó el asistente viejo) comparten SKU y stock:
   no son "SKU repetido" (`collapseUpOptions`; `sameUpOption` en Publicaciones).

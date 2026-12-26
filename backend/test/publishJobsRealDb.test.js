@@ -592,7 +592,8 @@ test(
   'deleteMlTask borra fallidas, pendientes y trabadas, nunca una viva, contra Postgres real',
   { skip: hasDb ? false : 'requiere DATABASE_URL' },
   async () => {
-    const { initDb, deleteMlTask } = await import('../src/db.js');
+    const { initDb, deleteMlTask, enqueueMlTask, touchMlTaskLock } = await import('../src/db.js');
+    const { markTaskRunning, markTaskFinished } = await import('../src/lib/runningTasks.js');
     const pg = (await import('pg')).default;
     const pool = new pg.Pool({
       connectionString: process.env.DATABASE_URL,
@@ -616,6 +617,14 @@ test(
       assert.equal(await deleteMlTask(pending), true);
       assert.equal(await deleteMlTask(stuck), true);
       assert.equal(await deleteMlTask(alive), false);
+      // Volver a encolarla mientras corre la deja 'pending', pero el worker sigue con ella.
+      assert.equal(await enqueueMlTask({ kind: 'stock_ml', itemId: 'MLA1', idempotencyKey: `t-del-alive-${suffix}` }), alive);
+      assert.equal(await deleteMlTask(alive), false);
+      assert.equal(await touchMlTaskLock(alive), true, 'el latido la sigue cubriendo');
+      await pool.query('UPDATE ml_pending_tasks SET locked_at = NULL WHERE id = $1', [alive]);
+      markTaskRunning(alive);
+      assert.equal(await deleteMlTask(alive), false, 'este proceso la está ejecutando');
+      markTaskFinished(alive);
       assert.equal(await deleteMlTask(failed), false, 'ya no existe');
       const left = await pool.query('SELECT id FROM ml_pending_tasks WHERE id = ANY($1)', [ids]);
       assert.deepEqual(left.rows.map((r) => String(r.id)), [String(alive)]);

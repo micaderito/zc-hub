@@ -373,7 +373,7 @@ describe('ProductHistoryDialogComponent', () => {
       row(1, { source: 'externo', updatedChannel: 'mercadolibre', productLabel: 'Cambio en ML', stockAfter: 7 }),
       row(2, { source: 'manual', productLabel: 'Cambio manual', stockAfter: 5 }),
       row(3, { source: 'manual', productLabel: 'Cambio manual (ML en Full)', stockAfter: 4 }),
-      row(4, { source: 'externo', productLabel: 'Cambio en TN', stockAfter: 3 }),
+      row(4, { source: 'externo', productLabel: 'Cambio en TN (ML en Full)', stockAfter: 3 }),
     ] }) as never);
     pricingSpy.getPriceHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
     await createAndLoad();
@@ -387,5 +387,24 @@ describe('ProductHistoryDialogComponent', () => {
     // El resumen, sin los datos del catálogo por input, también sale del último evento.
     expect(fixture.nativeElement.querySelector('.hist-summary').classList).not.toContain('desync');
     expect(fixture.nativeElement.querySelector('.hist-summary-text').textContent).toContain('En Full');
+  });
+
+  it('publicación normal + otra en Full: lo de Full no cambia el estado del par', async () => {
+    const row = (id: number, o: Partial<SyncAuditRow>) =>
+      stockRow({ id, source: 'externo', orderId: '', packId: '', createdAt: `2026-07-1${id}T10:00:00.000Z`, ...o });
+    syncSpy.getStockHistoryBySku.and.returnValue(of({ total: 4, rows: [
+      row(1, { updatedChannel: 'mercadolibre', productLabel: 'Cambio en ML', stockAfter: 5 }),
+      row(2, { updatedChannel: 'mercadolibre', productLabel: 'Cambio en ML Full (otra publicación)', stockAfter: 9 }),
+      row(3, { productLabel: 'Cambio en TN', stockAfter: 4 }),
+      row(4, { source: 'venta', packId: '9', updatedChannel: 'mercadolibre', productLabel: 'Venta ML Full (otra publicación)', stockAfter: 8 }),
+    ] }) as never);
+    pricingSpy.getPriceHistoryBySku.and.returnValue(of({ rows: [], total: 0 }) as never);
+    await createAndLoad();
+
+    const rows = [...fixture.nativeElement.querySelectorAll('.hist-row')] as HTMLElement[];
+    expect(rows[0].querySelector('.missing')).toBeNull();
+    expect(rows[1].classList).toContain('desync');
+    expect(rows[1].textContent).toContain('ML 5 · TN 4');
+    expect(fixture.nativeElement.querySelector('.hist-summary-text').textContent).toContain('Desincronizado');
   });
 });

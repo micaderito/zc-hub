@@ -221,6 +221,8 @@ export function setResolutionFromAnalysis(mlRows, tnRows) {
   fullMlKeys.clear();
   variantIdToSku.clear();
   for (const row of mlRows || []) {
+    // Antes de saltear las que no tienen SKU: una venta de esa publicación también la despacha Full.
+    if (isFullRow(row)) fullMlKeys.add(String(row.itemId));
     const sku = (row.sku || '').trim();
     if (!sku) continue;
     const key = row.variationId ? `${row.itemId}:${row.variationId}` : row.itemId;
@@ -228,7 +230,6 @@ export function setResolutionFromAnalysis(mlRows, tnRows) {
     // Una publicación en Full solo resuelve su SKU si no hay otra que sincronice, y va marcada
     // (`full`): sirve para el precio, pero su stock no se escribe (ver syncService.js).
     if (isFullRow(row)) {
-      fullMlKeys.add(String(row.itemId));
       const baseSku = mlRowSku(row);
       const entry = { itemId: row.itemId, variationId: row.variationId ?? undefined, full: true };
       if (!skuToMlItem.has(baseSku)) skuToMlItem.set(baseSku, entry);

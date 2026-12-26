@@ -40,6 +40,15 @@ export function noMirrorLabel(label) {
   return `${label} (ML en Full)`;
 }
 
+/**
+ * Rótulo del historial para un movimiento de una publicación en Full. `main` es la publicación de ML que
+ * sincroniza ese SKU: si es otra (una normal), el movimiento no dice nada del par y va marcado aparte.
+ */
+export function fullMoveLabel(label, main, itemId) {
+  const separate = main && !main.full && String(main.itemId) !== String(itemId);
+  return separate ? `${label} (otra publicación)` : label;
+}
+
 /** Logística del envío que trae la orden de ML, o null si no la trae. */
 export function orderLogistic(order) {
   const t = order?.shipping?.logistic_type ?? order?.shipping?.logistic?.type;

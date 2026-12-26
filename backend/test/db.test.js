@@ -687,11 +687,12 @@ test('claimNextMlTask: una tarea pending no suma intento al reclamarse', async (
   assert.equal(task.attempts, 0);
 });
 
-test('touchMlTaskLock: refresca locked_at solo si la tarea sigue en processing', async () => {
+test('touchMlTaskLock: refresca locked_at solo si la tarea sigue tomada', async () => {
   let sqlSeen = '';
   state.responder = (sql, params) => { sqlSeen = sql; return { rows: [], rowCount: params[0] === 1 ? 1 : 0 }; };
   assert.equal(await db.touchMlTaskLock(1), true);
-  assert.ok(sqlSeen.includes("status = 'processing'"));
+  assert.ok(sqlSeen.includes("status IN ('processing', 'pending')"));
+  assert.ok(sqlSeen.includes('locked_at IS NOT NULL'), 'una pendiente común no se toca');
   assert.equal(await db.touchMlTaskLock(2), false);
 });
 
@@ -795,7 +796,7 @@ test('deleteMlTask: borra falladas, pendientes y trabadas (nunca una viva) y cie
   let sqlSeen = '';
   state.responder = (sql) => { sqlSeen = sql; return { rows: [{ id: 990 }], rowCount: 1 }; };
   assert.equal(await db.deleteMlTask(990), true);
-  assert.ok(sqlSeen.includes("status IN ('failed', 'pending')"));
+  assert.ok(sqlSeen.includes("status IN ('failed', 'pending') AND locked_at IS NULL"));
   assert.ok(sqlSeen.includes('locked_at <'), 'una processing solo con el lock vencido');
   assert.ok(sqlSeen.includes('UPDATE price_apply_items'));
   state.responder = () => ({ rows: [], rowCount: 0 });

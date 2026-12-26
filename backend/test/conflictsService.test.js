@@ -54,6 +54,7 @@ before(async () => {
       setMlTokenKnownInvalid: (v) => storeState.setMlInvalidCalls.push(v),
       setTnTokenKnownInvalid: (v) => storeState.setTnInvalidCalls.push(v),
       setResolutionFromAnalysis: (ml, tn) => storeState.resolutionCalls.push({ ml, tn }),
+      getMlItemBySku: (sku) => storeState.mlBySku?.[sku] ?? null,
     },
   });
   mock.module('../src/db.js', {
@@ -1197,4 +1198,28 @@ test('Full: el par con la publicación normal lleva aparte las unidades en Full 
     assert.deepEqual([r.matched[0].ml.itemId, r.matched[0].full, r.matched[0].fullStock], ['MLA1', undefined, 9]);
     assert.equal(r.mappings.length, 1, 'sigue sincronizando');
   }
+});
+
+test('Full: rótulo de los cambios externos según qué publicación sincroniza el SKU', async () => {
+  const labelFor = async (main, refresh) => {
+    storeState.mlBySku = { A: main };
+    dbState.hasDb = true;
+    dbState.auditLogs.length = 0;
+    dbState.snapshot = { at: Date.now(), data: {
+      mlRows: [{ ...mlRowOf('MLA1', 'A', 5), fulfillment: true }], tnRows: [tnRowOf(5, 'A', 5)], mlConnected: true, tnConnected: true,
+    } };
+    await refresh();
+    storeState.mlBySku = {};
+    return dbState.auditLogs.map((a) => a.productLabel);
+  };
+  mlState.getItemImpl = () => ({ id: 'MLA1', title: 'X', seller_sku: 'A', price: 1, available_quantity: 9, shipping: { logistic_type: 'fulfillment' } });
+  const mlRefresh = () => conflictsService.refreshMlItemInSnapshot('tok', 'MLA1');
+  assert.deepEqual(await labelFor({ itemId: 'MLA1', full: true }, mlRefresh), ['Cambio en ML Full']);
+  assert.deepEqual(await labelFor({ itemId: 'MLA2' }, mlRefresh), ['Cambio en ML Full (otra publicación)']);
+
+  const variantId = tnRowOf(5, 'A', 5).variantId;
+  tnState.getProductImpl = () => ({ id: 5, name: { es: 'X' }, images: [], variants: [{ id: variantId, sku: 'A', price: 1, stock: 4, values: [] }] });
+  const tnRefresh = () => conflictsService.refreshTnProductInSnapshot('tok', 1, 5);
+  assert.deepEqual(await labelFor({ itemId: 'MLA1', full: true }, tnRefresh), ['Cambio en TN (ML en Full)']);
+  assert.deepEqual(await labelFor({ itemId: 'MLA2' }, tnRefresh), ['Cambio en TN']);
 });

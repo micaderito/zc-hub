@@ -18,14 +18,14 @@
  */
 
 import { tokens, getMlToken, tryRefreshMlToken, setMlTokenKnownInvalid, setTnTokenKnownInvalid } from '../store.js';
-import { setResolutionFromAnalysis } from '../store.js';
+import { setResolutionFromAnalysis, getMlItemBySku } from '../store.js';
 import { hasDatabase, getAnalysisSnapshot, setAnalysisSnapshot, invalidateAnalysisCache, insertAuditLog, insertPriceAudit, renameSkuEverywhere } from '../db.js';
 import { evaluateStockAlerts } from './alertsService.js';
 import { skuIndex, detectSkuRenames } from './skuRename.js';
 import { rememberStockWrite, consumeStockEcho, mlStockEchoKey, tnStockEchoKey, matchPriceEcho, mlPriceEchoKey, tnPriceEchoKey, __resetStockEchoesForTests } from '../lib/stockEcho.js';
 import * as ml from '../lib/mercadolibre.js';
 import * as tn from '../lib/tiendanube.js';
-import { mlItemInFull, isFullRow, mlRowSku } from '../lib/mlFull.js';
+import { mlItemInFull, isFullRow, mlRowSku, fullMoveLabel, noMirrorLabel } from '../lib/mlFull.js';
 
 /** Extrae el SKU del vendedor (SELLER_SKU). No usar obj.sku ni GTIN/EAN: ese es el código universal del producto. */
 function getMlSku(obj) {
@@ -979,6 +979,15 @@ export function patchTnSku(productId, variantId, sku) {
  * Las filas sin SKU se saltean: el historial se lee por SKU (es lo que une ML ↔ TN), así que un
  * cambio en un producto sin SKU no se podría mostrar en ningún lado.
  */
+/** Rótulo de un cambio externo; si ML está en Full lo dice, porque ese cambio no se espeja. */
+function stockChangeLabel(channel, c) {
+  if (channel === 'mercadolibre') {
+    if (!c.full) return 'Cambio en ML';
+    return fullMoveLabel('Cambio en ML Full', getMlItemBySku(mlRowSku({ sku: c.sku, fulfillment: true })), c.itemId);
+  }
+  return getMlItemBySku(c.sku)?.full ? noMirrorLabel('Cambio en TN') : 'Cambio en TN';
+}
+
 async function recordStockChanges(channel, changes) {
   for (const c of changes) {
     if (!c.sku) continue;
@@ -987,7 +996,7 @@ async function recordStockChanges(channel, changes) {
       source: 'externo',
       actor: 'plataforma',
       sku: c.sku,
-      productLabel: channel !== 'mercadolibre' ? 'Cambio en TN' : c.full ? 'Cambio en ML Full' : 'Cambio en ML',
+      productLabel: stockChangeLabel(channel, c),
       productDisplay: c.productDisplay,
       updatedChannel: channel,
       stockBefore: c.stockBefore,
@@ -1011,7 +1020,7 @@ function diffStockRows(oldRows, newRows, keyOf, echoKeyOf, displayOf) {
       productDisplay: displayOf(r),
       stockBefore: old.stock,
       stockAfter: r.stock,
-      ...(isFullRow(r) ? { full: true } : {}),
+      ...(isFullRow(r) ? { full: true, itemId: r.itemId } : {}),
     });
   }
   return changes;
