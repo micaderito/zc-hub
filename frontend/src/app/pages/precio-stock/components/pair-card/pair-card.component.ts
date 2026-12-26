@@ -1,6 +1,5 @@
 import { Component, computed, inject, input, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
 import { CurrencyInputDirective } from '../../../../directives/currency-input.directive';
 import { MlRow, TnRow, mlLabel, tnLabel } from '../../../../core/services/conflicts.service';
 import { SessionService } from '../../../../core/services/session.service';
@@ -17,7 +16,7 @@ export interface PairPrices {
 @Component({
   selector: 'zc-pair-card',
   standalone: true,
-  imports: [CanWriteDirective, FormsModule, RouterLink, CurrencyInputDirective, ProductThumbComponent],
+  imports: [CanWriteDirective, FormsModule, CurrencyInputDirective, ProductThumbComponent],
   templateUrl: './pair-card.component.html',
   styleUrl: './pair-card.component.scss',
 })
@@ -56,6 +55,8 @@ export class PairCardComponent {
   readonly syncStock = output<void>();
   readonly showHistory = output<void>();
   readonly editSupplier = output<void>();
+  /** Abrir el modal de la alerta de stock (crear, cambiar, silenciar o quitar). */
+  readonly editAlert = output<void>();
   /** Abrir "Repartir stock con Full". */
   readonly editFull = output<void>();
   /** Abrir el panel del envío a Full (unidades a mandar, "Mandé unidades"). */
@@ -122,7 +123,7 @@ export class PairCardComponent {
     return this.displayStockML() === this.displayStockTN();
   }
 
-  /** SKU efectivo del par, para el atajo "Configurar alerta" (ver Alertas → Reglas). */
+  /** SKU efectivo del par, para la campanita de la alerta de stock. */
   get alertSku(): string {
     return this.pair().sku || this.pair().ml.sku || this.pair().tn.sku || '';
   }

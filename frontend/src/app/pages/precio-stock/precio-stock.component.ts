@@ -10,6 +10,7 @@ import {
   MlRow,
   TnRow,
   getPairId,
+  mlLabel,
   getMlTaskKey,
   stockTaskKeys,
   ActiveTasksResponse,
@@ -34,6 +35,7 @@ import { FullPlansComponent } from '../publicaciones/productos/full-plans.compon
 import { BottomSheetComponent } from '../../shared/components/bottom-sheet/bottom-sheet.component';
 import { FullSplitDialogComponent } from '../../shared/components/full-split-dialog/full-split-dialog.component';
 import { AlertsService, ALERTS_RULES_QUERY_KEY } from '../../core/services/alerts.service';
+import { ThresholdSheetComponent, ThresholdTarget } from '../alertas/threshold-sheet/threshold-sheet.component';
 import { PRODUCT_SUPPLIERS_QUERY_KEY, PricingService, SkuSupplierInfo } from '../../core/services/pricing.service';
 import { SessionService } from '../../core/services/session.service';
 import { ProductSupplierDialogComponent, supplierChipLabel } from '../../shared/components/product-supplier-dialog/product-supplier-dialog.component';
@@ -59,7 +61,7 @@ const parsePage = (v: string | null): number => Math.max(1, Math.floor(Number(v)
 @Component({
   selector: 'app-precio-stock',
   standalone: true,
-  imports: [RouterLink, CurrencyPipe, SearchBarComponent, PaginationComponent, ConfirmDialogComponent, TabsComponent, ProductFiltersComponent, PairCardComponent, ProductHistoryDialogComponent, PacksTabComponent, ProductSupplierDialogComponent, PairRowComponent, PairSheetComponent, PhoneFiltersComponent, FullSplitDialogComponent, FullPlansComponent, BottomSheetComponent],
+  imports: [RouterLink, CurrencyPipe, SearchBarComponent, PaginationComponent, ConfirmDialogComponent, TabsComponent, ProductFiltersComponent, PairCardComponent, ProductHistoryDialogComponent, PacksTabComponent, ProductSupplierDialogComponent, PairRowComponent, PairSheetComponent, PhoneFiltersComponent, FullSplitDialogComponent, FullPlansComponent, BottomSheetComponent, ThresholdSheetComponent],
   templateUrl: './precio-stock.component.html',
   styleUrl: './precio-stock.component.scss'
 })
@@ -421,6 +423,41 @@ export class PrecioStockComponent {
   pairHasAlert(pair: { ml: MlRow; tn: TnRow; sku?: string }): boolean {
     const sku = pair.sku || pair.ml.sku || pair.tn.sku;
     return !!sku && this.skusWithAlert().has(sku);
+  }
+
+  /** Producto cuya alerta se está editando (modal abierto). */
+  readonly alertTarget = signal<ThresholdTarget | null>(null);
+
+  async openAlert(pair: { ml: MlRow; tn: TnRow; sku?: string }): Promise<void> {
+    const sku = pair.sku || pair.ml.sku || pair.tn.sku;
+    if (!sku) return;
+    // Sin las reglas no se sabe si ya tiene alerta: ofrecer "Crear" pisaría el umbral guardado.
+    const rules = this.alertRulesQuery.data()?.rules ?? (await this.alertRulesQuery.refetch()).data?.rules;
+    if (!rules) {
+      this.setPairError(getPairId(pair), 'No se pudieron cargar las alertas. Probá de nuevo.');
+      return;
+    }
+    const rule = rules.find((r) => r.sku === sku);
+    this.alertTarget.set({
+      sku,
+      label: rule?.productLabel ?? mlLabel(pair.ml),
+      stockMl: this.getDisplayStock(pair, 'ml'),
+      stockTn: this.getDisplayStock(pair, 'tn'),
+      threshold: rule?.threshold ?? null,
+      mutedUntil: rule?.mutedUntil,
+      thumbnail: pair.ml.thumbnail || pair.tn.thumbnail || null,
+    });
+  }
+
+  /**
+   * El filtro Con/Sin alerta lo resuelve el backend: las listas guardadas quedan viejas. Solo se
+   * vuelve a pedir la que se está viendo si tiene ese filtro; las demás, cuando se las abra.
+   */
+  onAlertChanged(): void {
+    void this.queryClient.invalidateQueries({
+      queryKey: [...ANALYSIS_BASE_KEY],
+      refetchType: this.alertFilter() === 'all' ? 'none' : 'active',
+    });
   }
 
   analysis = computed<ConflictAnalysis | null>(() => this.analysisQuery.data() ?? null);

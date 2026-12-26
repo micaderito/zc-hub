@@ -52,6 +52,8 @@ export class ThresholdSheetComponent implements OnInit {
   readonly closed = output<void>();
   /** Se guardó (antes de `closed`): quien abrió la hoja en masa limpia la selección. */
   readonly saved = output<void>();
+  /** Se quitó la alerta (antes de `closed`). */
+  readonly removed = output<void>();
 
   readonly presets = [1, 2, 3, 5, 10];
   readonly bulk = computed(() => this.target().items ?? null);
@@ -117,7 +119,10 @@ export class ThresholdSheetComponent implements OnInit {
 
   remove(): Promise<void> {
     if (!this.confirmDelete()) { this.confirmDelete.set(true); return Promise.resolve(); }
-    return this.run(() => this.alertsSvc.deleteRule(this.target().sku));
+    return this.run(async () => {
+      await this.alertsSvc.deleteRule(this.target().sku);
+      this.removed.emit();
+    });
   }
 
   private async run(action: () => Promise<void>, isSave = false): Promise<void> {

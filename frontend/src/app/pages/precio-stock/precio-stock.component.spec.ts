@@ -2,6 +2,7 @@ import { ComponentFixture, TestBed, fakeAsync, tick, flush } from '@angular/core
 import { of, throwError, Subject } from 'rxjs';
 import { provideRouter, Router } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
+import { AlertsService } from '../../core/services/alerts.service';
 import { HubProductsService } from '../../core/services/hub-products.service';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideTanStackQuery, QueryClient } from '@tanstack/angular-query-experimental';
@@ -950,6 +951,92 @@ describe('PrecioStockComponent', () => {
 
       component.clearSelection();
       expect(component.selectedSkus().size).toBe(0);
+    });
+  });
+
+  describe('alerta de stock desde Productos', () => {
+    const rule = { sku: 'SKU1', threshold: 7, productLabel: 'Cuaderno A4', state: 'ok', mutedUntil: null, stockMl: 10, stockTn: 10, stockEffective: 10, pack: null };
+    let alerts: jasmine.SpyObj<AlertsService>;
+    const el = (): HTMLElement => fixture.nativeElement;
+    const sheetButton = (text: string) =>
+      Array.from(el().querySelectorAll('zc-threshold-sheet button')).find((b) => b.textContent?.includes(text)) as HTMLButtonElement;
+
+    beforeEach(() => {
+      alerts = jasmine.createSpyObj<AlertsService>('AlertsService', ['getRulesPromise', 'saveRule', 'deleteRule', 'muteRule']);
+      alerts.getRulesPromise.and.resolveTo({ rules: [rule] } as never);
+      alerts.saveRule.and.resolveTo();
+      alerts.deleteRule.and.resolveTo();
+      TestBed.overrideProvider(AlertsService, { useValue: alerts });
+    });
+
+    /** Como en los otros specs: tras cambiar una query, `whenStable()` puede no resolver. */
+    const settle = () => new Promise((r) => setTimeout(r, 20));
+
+    async function openBell(index: number): Promise<void> {
+      (el().querySelectorAll('zc-pair-card .icon-btn .ti-bell')[index].parentElement as HTMLButtonElement).click();
+      await settle();
+      fixture.detectChanges();
+    }
+
+    it('la campanita abre el modal con el umbral de la regla y se puede quitar', async () => {
+      await createAndLoad();
+      await openBell(0);
+      expect(component.alertTarget()).toEqual(jasmine.objectContaining({ sku: 'SKU1', threshold: 7 }));
+
+      sheetButton('Quitar').click();
+      fixture.detectChanges();
+      expect(alerts.deleteRule).not.toHaveBeenCalled(); // primero pide confirmar
+      sheetButton('¿Quitar la alerta?').click();
+      await settle();
+      fixture.detectChanges();
+      expect(alerts.deleteRule).toHaveBeenCalledWith('SKU1');
+      expect(el().querySelector('zc-threshold-sheet')).toBeNull();
+    });
+
+    it('sin regla ofrece crearla', async () => {
+      await createAndLoad();
+      await openBell(1);
+      expect(component.alertTarget()?.threshold).toBeNull();
+      sheetButton('Crear alerta').click();
+      await settle();
+      expect(alerts.saveRule).toHaveBeenCalledWith('SKU2', 3, jasmine.any(String));
+    });
+
+    it('si no se pueden leer las reglas avisa en vez de ofrecer crear', async () => {
+      alerts.getRulesPromise.and.rejectWith(new Error('red'));
+      await createAndLoad();
+      await openBell(0);
+      expect(component.alertTarget()).toBeNull();
+      expect(component.getPairError(component.analysis()!.matched[0])).toContain('No se pudieron cargar las alertas');
+    });
+
+    it('con el filtro de alerta puesto vuelve a pedir la lista al cambiar una', async () => {
+      await createAndLoad();
+      const calls = () => conflictsSpy.getAnalysisPromise.calls.count();
+      let before = calls();
+      component.onAlertChanged();
+      await settle();
+      expect(calls()).toBe(before);
+
+      component.alertFilter.set('with');
+      fixture.detectChanges();
+      await settle();
+      before = calls();
+      component.onAlertChanged();
+      await settle();
+      expect(calls()).toBe(before + 1);
+    });
+
+    it('en el celular se abre desde la hoja del producto, que se cierra', async () => {
+      phone = true;
+      await createAndLoad();
+      (el().querySelector('zc-pair-row .pr-main') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      (Array.from(el().querySelectorAll('zc-pair-sheet .ps-links button')).find((b) => b.textContent?.includes('Alerta de stock')) as HTMLButtonElement).click();
+      await settle();
+      fixture.detectChanges();
+      expect(el().querySelector('zc-pair-sheet')).toBeNull();
+      expect(el().querySelector('zc-threshold-sheet')).not.toBeNull();
     });
   });
 
