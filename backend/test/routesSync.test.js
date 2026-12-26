@@ -28,6 +28,8 @@ const dbState = {
   pendingTasks: { tasks: [], total: 0, activeCount: 0, failedCount: 0 },
   activeTasks: [],
   retryResult: true,
+  deleteResult: true,
+  deletedTasks: [],
   waitForMlTaskResult: null,
   releaseCalls: [],
 };
@@ -75,7 +77,7 @@ before(async () => {
       },
       approvePendingReturn: async () => syncServiceState.approveResult,
       revertSyncAudit: async () => syncServiceState.revertResult,
-      isFullOptionSale: async () => null,
+      isFullSale: async (order) => order?.shipping?.logistic_type === 'fulfillment',
       onMercadoLibreOrderPaid: async () => syncServiceState.onMlPaidResults,
       onTiendaNubeOrderPaid: async () => syncServiceState.onTnPaidResults,
     },
@@ -84,7 +86,6 @@ before(async () => {
     exports: {
       getResolvedSkus: () => storeState.resolvedSkus,
       getSkuByMlItem: () => storeState.skuByMlItem,
-      isFullMlItem: (_itemId, _variationId, sku) => typeof sku === 'string' && /-FULL$/i.test(sku.trim()),
       getMlToken: async () => storeState.mlToken,
       tokens: storeState.tokens,
     },
@@ -138,6 +139,7 @@ before(async () => {
       getPendingMlTasks: async () => dbState.pendingTasks,
       getActiveMlTasks: async () => dbState.activeTasks,
       retryMlTask: async () => dbState.retryResult,
+      deleteMlTask: async (id) => { dbState.deletedTasks.push(id); return dbState.deleteResult; },
       waitForMlTask: async () => dbState.waitForMlTaskResult,
     },
   });
@@ -560,6 +562,20 @@ test('GET /pending-tasks: devuelve tasks', async () => {
   const res = await fetch(`${baseUrl}/pending-tasks`);
   const body = await res.json();
   assert.equal(body.total, 1);
+});
+
+test('DELETE /pending-tasks/:id: borra la tarea; 409 si está corriendo o ya terminó; 400 y 503', async () => {
+  const del = (id) => fetch(`${baseUrl}/pending-tasks/${id}`, { method: 'DELETE' });
+  dbState.hasDb = true;
+  dbState.deleteResult = true;
+  dbState.deletedTasks = [];
+  assert.equal((await del(990)).status, 200);
+  assert.deepEqual(dbState.deletedTasks, [990]);
+  dbState.deleteResult = false;
+  assert.equal((await del(990)).status, 409);
+  assert.equal((await del('abc')).status, 400);
+  dbState.hasDb = false;
+  assert.equal((await del(990)).status, 503);
 });
 
 test('POST /pending-tasks/:id/retry: id inválido → 400', async () => {

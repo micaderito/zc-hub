@@ -25,7 +25,7 @@ import { skuIndex, detectSkuRenames } from './skuRename.js';
 import { rememberStockWrite, consumeStockEcho, mlStockEchoKey, tnStockEchoKey, matchPriceEcho, mlPriceEchoKey, tnPriceEchoKey, __resetStockEchoesForTests } from '../lib/stockEcho.js';
 import * as ml from '../lib/mercadolibre.js';
 import * as tn from '../lib/tiendanube.js';
-import { mlItemIsFulfillment, isFullRow, markFullOptions, markFullLeftovers, locationQty, hasFullStockLocation } from '../lib/mlFull.js';
+import { mlItemInFull, isFullRow, mlRowSku } from '../lib/mlFull.js';
 
 /** Extrae el SKU del vendedor (SELLER_SKU). No usar obj.sku ni GTIN/EAN: ese es el código universal del producto. */
 function getMlSku(obj) {
@@ -83,12 +83,11 @@ function mlPublicationFields(it) {
   if (format === 'up') {
     out.familyName = it.family_name || null;
     out.domainId = it.domain_id || null;
-    // Varias opciones de venta del mismo producto comparten `user_product_id` (modelo "opción de
-    // venta" de Full, ver lib/mlFull.js `markFullOptions`).
+    // Varias opciones de venta del mismo producto comparten `user_product_id`: mismo SKU y mismo stock.
     if (it.user_product_id) out.upId = it.user_product_id;
   }
-  // Logística Full confirmada por ML (no solo la marca de inventario): solo si aplica (egress).
-  if (String(it.shipping?.logistic_type || '').toLowerCase() === 'fulfillment') out.fulfillment = true;
+  // En Full (ver lib/mlFull.js): solo si aplica, un campo ausente no ocupa lugar en la foto (egress).
+  if (mlItemInFull(it)) out.fulfillment = true;
   return out;
 }
 
@@ -106,8 +105,6 @@ function flattenMlItems(items) {
         const price = v.price ?? it.price ?? 0;
         const stock = v.available_quantity ?? it.available_quantity ?? 0;
         const thumbnail = getMlVariationThumbnail(it, v);
-        // Marca de Full solo si aplica (un campo ausente no ocupa lugar en la foto: egress).
-        const full = mlItemIsFulfillment(it, v) ? { full: true } : {};
         rows.push({
           type: 'ml',
           itemId: it.id,
@@ -119,8 +116,7 @@ function flattenMlItems(items) {
           price: Number(price) || 0,
           stock: Number(stock) || 0,
           thumbnail: thumbnail || itemThumbnail,
-          ...pub,
-          ...full
+          ...pub
         });
       }
     } else {
@@ -137,8 +133,7 @@ function flattenMlItems(items) {
         price: Number(it.price) || 0,
         stock: Number(it.available_quantity) || 0,
         thumbnail: itemThumbnail,
-        ...pub,
-        ...(mlItemIsFulfillment(it) ? { full: true } : {})
+        ...pub
       });
     }
   }
@@ -283,17 +278,12 @@ export function dropGoneMlRows(mlRows) {
 async function storeSnapshot(data, source = 'parche') {
   // Una publicación finalizada en ML (`closed`) ya no vende: no es par de TN, ni Full, ni un SKU
   // repetido. Se saca acá, por donde pasan el crawl, los webhooks y los parches (incidente
-  // 2026-12-07: las copias de Agenda Aura cerradas en ML seguían como "Full · no sincroniza" con su
-  // reserva). Si la vuelven a publicar, ML le da otro id y entra como publicación nueva.
+  // 2026-12-07: publicaciones ya cerradas en ML seguían apareciendo). Si la vuelven a publicar, ML le da otro id y entra como publicación nueva.
   // Una `inactive` ("Inactiva" en ML) solo sale si su SKU ya lo vende otra publicación: es la clásica
   // vieja después de migrarla a variantes con precio propio (2026-12-08). ML también deja inactiva una
   // publicación por moderación y la reactiva: esa sigue en la foto, para que las ventas de TN le
   // descuenten. Una pausada (`paused`) siempre queda.
   if (Array.isArray(data?.mlRows)) data.mlRows = dropGoneMlRows(data.mlRows);
-  // Opción Full de un User Product con varias opciones de venta (ver lib/mlFull.js): se recalcula
-  // en cada guardado, así la marca siempre corresponde a las filas que hay.
-  markFullOptions(data.mlRows, await fullPlanItemIds());
-  markFullLeftovers(data.mlRows);
   const { renames, skipped } = detectSkuRenames(lastSkuIndex, data);
   lastSkuIndex = skuIndex(data);
   memSnapshot = { at: Date.now(), data };
@@ -329,10 +319,6 @@ let crawlInFlight = null;
 function crawlAndStore() {
   if (crawlInFlight) return crawlInFlight;
   crawlInFlight = fetchRawRows()
-    .then(async (raw) => {
-      await applySharedUpLocations(raw.mlRows).catch((e) => console.warn('[Full] stock por ubicación en el crawl:', e.message));
-      return raw;
-    })
     .then((raw) => withSnapshotLock(async () => {
       const prev = await loadSnapshot();
       const rows = mergeIncompleteCrawl(raw, prev?.data ?? null);
@@ -341,86 +327,6 @@ function crawlAndStore() {
     }))
     .finally(() => { crawlInFlight = null; });
   return crawlInFlight;
-}
-
-/**
- * Ítems que el asistente "Pasar a Full" anotó como la opción que va a Full (`ml_full_plans`). Ver
- * `markFullOptions`. Los cancelados TAMBIÉN cuentan: cancelar el envío no borra la opción de venta en
- * ML, y sin la marca las dos opciones quedaban como publicaciones normales con el mismo SKU →
- * "SKU repetido" y el producto desaparecía de Productos (2026-12-08). La tabla es chica; import perezoso para no sumarle una
- * dependencia a los mocks de db.js de los tests.
- */
-async function fullPlanItemIds() {
-  if (!hasDatabase()) return null;
-  try {
-    const db = await import('../db.js');
-    const plans = (await db.listFullPlans?.({})) || [];
-    return new Set(plans.filter((p) => p.fullItemId).map((p) => String(p.fullItemId)));
-  } catch (e) {
-    console.warn('[Full] planes para marcar la opción Full:', e.message);
-    return null;
-  }
-}
-
-/** User Products con más de una opción de venta (ítem) en las filas. */
-function sharedUpIds(mlRows) {
-  const items = new Map();
-  for (const r of mlRows || []) {
-    if (!r?.upId) continue;
-    if (!items.has(r.upId)) items.set(r.upId, new Set());
-    items.get(r.upId).add(r.itemId);
-  }
-  return [...items].filter(([, ids]) => ids.size > 1).map(([up]) => up);
-}
-
-/**
- * Stock por ubicación de un User Product con opción Full (modelo "opción de venta", lib/mlFull.js).
- * Cuando ML ya recibió la mercadería (`meli_facility`), el `available_quantity` de cada ítem no dice
- * cuál es el stock de quién: la opción Full queda con el de Full y las demás con el del depósito de
- * la vendedora (`selling_address`), que es el que se sincroniza con TN. Antes de eso no cambia nada
- * (las opciones comparten un solo stock). Solo le pega a ML por los User Products con varias opciones.
- * Muta `rows`.
- */
-export async function applySharedUpLocations(rows, onlyUp = null, deps = {}) {
-  const ups = onlyUp ? [onlyUp] : sharedUpIds(rows);
-  if (!ups.length) return;
-  const token = deps.token ?? await getMlToken();
-  if (!token) return;
-  const getStock = deps.getUserProductStock ?? ml.getUserProductStock;
-  // La foto anterior se lee solo si hace falta (es el snapshot entero: egress).
-  let prevRows = deps.previousRows ?? null;
-  const previousMlRows = async () => {
-    if (!prevRows) prevRows = (await loadSnapshot().catch(() => null))?.data?.mlRows || [];
-    return prevRows;
-  };
-  for (const up of ups) {
-    const stock = await getStock(token, up).catch(() => null);
-    if (!stock) {
-      // ML no contestó (429, 5xx): no es información sobre Full. Se conserva lo que decía la foto, si
-      // no una opción ya activa volvería a mostrarse como "todavía sincroniza".
-      const prev = await previousMlRows();
-      for (const r of rows) {
-        if (r.upId !== up) continue;
-        const old = prev.find((p) => p.itemId === r.itemId && (p.variationId ?? null) === (r.variationId ?? null));
-        if (old?.fullActive) r.fullActive = true;
-      }
-      continue;
-    }
-    if (!hasFullStockLocation(stock.locations)) {
-      // Todavía sin mercadería en Full: las opciones comparten el stock y la Full sigue sincronizando.
-      for (const r of rows) if (r.upId === up) delete r.fullActive;
-      continue;
-    }
-    const own = locationQty(stock.locations, 'selling_address') ?? 0;
-    const full = locationQty(stock.locations, 'meli_facility') ?? 0;
-    const upRows = rows.filter((r) => r.upId === up);
-    markFullOptions(upRows, await fullPlanItemIds());
-    for (const r of upRows) {
-      r.stock = r.fullOption ? full : own;
-      // ML ya tiene la mercadería: recién acá la opción Full deja de sincronizar con TN.
-      r.fullActive = true;
-    }
-  }
 }
 
 /**
@@ -704,16 +610,27 @@ async function fetchRawRows() {
   };
 }
 
+/** Una fila por User Product y SKU (la primera): sus opciones de venta no son un SKU repetido. */
+function collapseUpOptions(mlRows) {
+  // La que no está en Full va primero: es la que sincroniza.
+  const best = new Map();
+  for (const r of mlRows) {
+    if (!r.upId || !r.sku) continue;
+    const k = `${r.upId}|${r.sku}`;
+    if (!best.has(k) || (isFullRow(best.get(k)) && !isFullRow(r))) best.set(k, r);
+  }
+  return mlRows.filter((r) => !r.upId || !r.sku || best.get(`${r.upId}|${r.sku}`) === r);
+}
+
 /**
  * Computa el análisis (matched/onlyML/onlyTN/sin-SKU/duplicados) a partir de las filas crudas.
  * Es barato (solo agrupa en memoria), así que corre en cada lectura. También refresca la
  * resolución por SKU (setResolutionFromAnalysis) que usa la sincronización de stock.
  */
 function computeAnalysis({ mlRows: allMlRows = [], tnRows = [], mlConnected = false, tnConnected = false, mlAuthError = false, mlStaleItems = 0, tnStale = false }) {
-  // Las publis Full (sufijo -FULL o logística Full de ML) tienen stock propio y no se emparejan
-  // con TN: no son "solo en ML", ni duplicados, ni pares. Van aparte en `fullML`.
-  const fullML = allMlRows.filter(isFullRow);
-  const mlRows = allMlRows.filter(r => !isFullRow(r));
+  // Las opciones de venta de un mismo User Product comparten SKU y stock: cuentan como una fila.
+  const listed = collapseUpOptions(allMlRows);
+  const mlRows = listed.filter(r => !isFullRow(r));
   const mlBySku = groupBySku(mlRows);
   const tnBySku = groupBySku(tnRows);
 
@@ -726,6 +643,21 @@ function computeAnalysis({ mlRows: allMlRows = [], tnRows = [], mlConnected = fa
   const duplicateSkuTN = [];
 
   const skuSetML = new Set(mlRows.map(r => r.sku).filter(Boolean));
+
+  // Publicaciones en Full (lib/mlFull.js): se muestran con su producto de TN, marcadas `full`, si
+  // ninguna publicación normal vende ese SKU. No son un SKU repetido ni una desincronización.
+  const normalSkus = new Set(skuSetML);
+  for (const row of listed.filter(isFullRow)) {
+    const sku = mlRowSku(row);
+    if (sku && normalSkus.has(sku)) continue;
+    const tnItems = sku && !skuSetML.has(sku) ? tnBySku.get(sku) || [] : [];
+    if (tnItems.length !== 1) {
+      onlyML.push(row);
+      continue;
+    }
+    skuSetML.add(sku);
+    matched.push({ ml: row, tn: tnItems[0], sku, full: true });
+  }
   const skuSetTN = new Set(tnRows.map(r => r.sku).filter(Boolean));
 
   for (const row of mlRows) {
@@ -776,7 +708,7 @@ function computeAnalysis({ mlRows: allMlRows = [], tnRows = [], mlConnected = fa
     mlStaleItems: mlStaleItems || 0,
     tnStale: !!tnStale,
     summary: {
-      totalML: mlRows.length,
+      totalML: listed.length,
       totalTN: tnRows.length,
       matched: matched.length,
       onlyML: onlyML.length,
@@ -785,7 +717,6 @@ function computeAnalysis({ mlRows: allMlRows = [], tnRows = [], mlConnected = fa
       noSkuTN: noSkuTN.length,
       duplicateSkuML: duplicateSkuML.length,
       duplicateSkuTN: duplicateSkuTN.length,
-      fullML: fullML.length,
       resolved: matched.length
     },
     matched,
@@ -795,8 +726,8 @@ function computeAnalysis({ mlRows: allMlRows = [], tnRows = [], mlConnected = fa
     noSkuTN,
     duplicateSkuML,
     duplicateSkuTN,
-    fullML,
-    mappings: matched.map(({ ml, tn, sku }) => ({
+    // Los pares en Full no van: la resolución para sincronizar sale de setResolutionFromAnalysis.
+    mappings: matched.filter((p) => !p.full).map(({ ml, tn, sku }) => ({
       sku,
       mercadolibre: { itemId: ml.itemId, variationId: ml.variationId ?? undefined },
       tiendanube: { productId: tn.productId, variantId: tn.variantId }
@@ -845,7 +776,7 @@ export async function readMlSnapshotRow(itemId, variationId) {
     for (const r of snap.data.mlRows) {
       if (r.itemId !== itemId) continue;
       if (variationId != null && variationId !== '' && !sameVar(r.variationId, variationId)) continue;
-      found = { stock: r.stock ?? null, price: r.price ?? null, sku: r.sku ?? null, ...(r.full === true ? { full: true } : {}), ...(r.upId ? { upId: r.upId } : {}) };
+      found = { stock: r.stock ?? null, price: r.price ?? null, sku: r.sku ?? null, ...(isFullRow(r) ? { fulfillment: true } : {}) };
       break;
     }
   });
@@ -1149,17 +1080,6 @@ export async function refreshMlItemInSnapshot(accessToken, itemId) {
   // metía igual y aparecían como duplicado del producto ya mapeado por SKU.
   const isCatalogListing = item && item.catalog_listing === true;
   const newRows = item && item.id && !isCatalogListing ? flattenMlItems([item]) : [];
-  // Opción de venta de un User Product con varias (Full + envío propio): el stock de cada opción
-  // sale de las ubicaciones del User Product, no del `available_quantity` del ítem.
-  const upId = newRows[0]?.upId;
-  if (upId) {
-    const snap = await loadSnapshot().catch(() => null);
-    const others = (snap?.data?.mlRows || []).filter((r) => r.upId === upId && r.itemId !== itemId);
-    if (others.length) {
-      const all = [...others.map((r) => ({ ...r })), ...newRows];
-      await applySharedUpLocations(all, upId, { token: accessToken, previousRows: snap?.data?.mlRows || [] }).catch((e) => console.warn('[Full] stock por ubicación de %s: %s', upId, e.message));
-    }
-  }
   let changes = [];
   let priceChanges = [];
   await patchSnapshot((data) => {

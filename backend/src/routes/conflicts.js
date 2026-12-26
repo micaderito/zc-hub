@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { tokens, getMlToken, addResolution } from '../store.js';
+import { tokens, getMlToken, addResolution, isFullMlItem } from '../store.js';
 import {
   getAnalysis,
   patchMlSku,
@@ -20,6 +20,14 @@ const ANALYSIS_TIMEOUT_MS = 120000;
 /** Serializar updates sincrónicos a TN/stock: cada POST update-prices espera al anterior + esta pausa. */
 const UPDATE_ML_DELAY_MS = 450;
 let updatePricesTail = Promise.resolve();
+
+/**
+ * Un par en Full (`full`) nunca está desincronizado: el stock de ML es el de su depósito (ver
+ * lib/mlFull.js) y el propio es solo el de TN.
+ */
+const differs = (p) => !p.full && (p.ml?.stock ?? 0) !== (p.tn?.stock ?? 0);
+const ownStock = (p) => (p.full ? p.tn?.stock ?? 0 : Math.min(p.ml?.stock ?? 0, p.tn?.stock ?? 0));
+const hasStock = (p) => ownStock(p) > 0;
 
 /** GET análisis: coincidencias, solo ML, solo TN, sin SKU, duplicados.
  *  Soporta paginación: ?page=1&limit=25&filter=all|mismatch|synced|no-stock|with-stock&search=texto
@@ -45,10 +53,10 @@ conflictsRoutes.get('/', async (req, res) => {
     // Resumen de stock para los tabs de filtro (siempre del total completo, independiente del filtro/búsqueda activos).
     const stockSummary = {
       total: allMatched.length,
-      mismatch: allMatched.filter(p => (p.ml?.stock ?? 0) !== (p.tn?.stock ?? 0)).length,
-      synced: allMatched.filter(p => (p.ml?.stock ?? 0) === (p.tn?.stock ?? 0)).length,
-      noStock: allMatched.filter(p => (p.ml?.stock ?? 0) === 0 || (p.tn?.stock ?? 0) === 0).length,
-      withStock: allMatched.filter(p => (p.ml?.stock ?? 0) > 0 && (p.tn?.stock ?? 0) > 0).length,
+      mismatch: allMatched.filter(differs).length,
+      synced: allMatched.filter(p => !differs(p)).length,
+      noStock: allMatched.filter(p => !hasStock(p)).length,
+      withStock: allMatched.filter(hasStock).length,
     };
 
     const tab = req.query.tab || 'coincidencias';
@@ -74,10 +82,10 @@ conflictsRoutes.get('/', async (req, res) => {
     if (tab === 'coincidencias') {
       // Filtro por estado de stock
       let filtered = allMatched;
-      if (filterParam === 'mismatch')    filtered = allMatched.filter(p => (p.ml?.stock ?? 0) !== (p.tn?.stock ?? 0));
-      else if (filterParam === 'synced')      filtered = allMatched.filter(p => (p.ml?.stock ?? 0) === (p.tn?.stock ?? 0));
-      else if (filterParam === 'no-stock')    filtered = allMatched.filter(p => (p.ml?.stock ?? 0) === 0 || (p.tn?.stock ?? 0) === 0);
-      else if (filterParam === 'with-stock')  filtered = allMatched.filter(p => (p.ml?.stock ?? 0) > 0 && (p.tn?.stock ?? 0) > 0);
+      if (filterParam === 'mismatch')    filtered = allMatched.filter(differs);
+      else if (filterParam === 'synced')      filtered = allMatched.filter(p => !differs(p));
+      else if (filterParam === 'no-stock')    filtered = allMatched.filter(p => !hasStock(p));
+      else if (filterParam === 'with-stock')  filtered = allMatched.filter(hasStock);
 
       // Búsqueda por tokens
       if (searchTokens.length) {
@@ -110,9 +118,10 @@ conflictsRoutes.get('/', async (req, res) => {
       total = filtered.length;
       // Stock total de la búsqueda/filtro activos (para el chip informativo del listado): por
       // par se usa el menor entre ML y TN (mismo criterio que syncStock en el front), ya que un
-      // ítem con stock distinto entre canales solo puede vender hasta el mínimo de los dos.
+      // ítem con stock distinto entre canales solo puede vender hasta el mínimo de los dos. En un
+      // par en Full, lo propio es lo de TN.
       const stockTotal = {
-        units: filtered.reduce((sum, p) => sum + Math.min(p.ml?.stock ?? 0, p.tn?.stock ?? 0), 0),
+        units: filtered.reduce((sum, p) => sum + ownStock(p), 0),
         products: filtered.length,
       };
       const offset = (page - 1) * limit;
@@ -312,7 +321,8 @@ conflictsRoutes.post('/update-prices', async (req, res) => {
     // sin lanzar — la ruta igual respondía `ok:true` y el front daba el stock por sincronizado
     // aunque ML nunca lo hubiera recibido. Encolarlo hace que el worker lo reintente en segundo
     // plano (ver mlTaskQueue.js, kind `stock_ml_set`) y el front haga polling del resultado real.
-    if (stockMLNum !== undefined && stockMLNum >= 0) {
+    // En Full el stock lo maneja ML: no se encola nada (la cola lo rechazaría y quedaría fallado).
+    if (stockMLNum !== undefined && stockMLNum >= 0 && !isFullMlItem(itemId)) {
       const vid = variationId != null && variationId !== '' ? String(variationId) : null;
       mlStockTaskId = await enqueueMlTask({
         kind: 'stock_ml_set',

@@ -119,7 +119,6 @@ before(async () => {
   });
   mock.module('../src/services/syncService.js', {
     exports: {
-      isFullOptionSale: async () => null,
       onMercadoLibreOrderPaid: async () => syncServiceState.onMlPaidResults,
       onMercadoLibreOrderCancelled: async (...args) => {
         syncServiceState.onMlCancelledCalls.push(args);
@@ -131,7 +130,6 @@ before(async () => {
       },
       onTiendaNubeOrderPaid: async (...args) => { syncServiceState.onTnPaidCalls.push(args); return []; },
       onTiendaNubeOrderCancelled: async (...args) => { syncServiceState.onTnCancelledCalls.push(args); return []; },
-      isFullMlOrderLine: (oi) => (syncServiceState.fullItemIds || []).includes(oi?.item?.id),
     },
   });
   mock.module('../src/routes/sync.js', {

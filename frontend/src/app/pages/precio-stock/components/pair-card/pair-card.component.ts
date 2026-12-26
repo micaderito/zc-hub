@@ -2,11 +2,10 @@ import { Component, computed, inject, input, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { CurrencyInputDirective } from '../../../../directives/currency-input.directive';
-import { MlRow, TnRow, mlLabel, tnLabel } from '../../../../core/services/conflicts.service';
+import { ProductPair, mlLabel, tnLabel } from '../../../../core/services/conflicts.service';
 import { SessionService } from '../../../../core/services/session.service';
 import { CanWriteDirective } from '../../../../shared/directives/can-write.directive';
 import { ProductThumbComponent } from '../../../../shared/components/product-thumb/product-thumb.component';
-import { FullPlanInfo } from '../../../../core/services/hub-products.service';
 
 export interface PairPrices {
   priceML: number;
@@ -23,15 +22,11 @@ export interface PairPrices {
 })
 export class PairCardComponent {
   readonly session = inject(SessionService);
-  readonly pair = input.required<{ ml: MlRow; tn: TnRow; sku?: string }>();
+  readonly pair = input.required<ProductPair>();
   /** Nombre del pack al que pertenece el SKU del par, si alguno (ver Productos → Packs). */
   readonly packName = input<string | null>(null);
   /** Unidades guardadas en el depósito Marañón (0 = no se muestra el chip). */
   readonly depositoStock = input(0);
-  /** Stock propio de la publi Full del SKU (`null` = no tiene publi Full con reserva). */
-  readonly fullStock = input<number | null>(null);
-  /** Envío a Full por opción de venta (mismo SKU en ML): texto corto del chip y su explicación. */
-  readonly fullPlan = input<FullPlanInfo | null>(null);
   readonly prices = input.required<PairPrices>();
   readonly displayStockML = input.required<number>();
   readonly displayStockTN = input.required<number>();
@@ -56,10 +51,6 @@ export class PairCardComponent {
   readonly syncStock = output<void>();
   readonly showHistory = output<void>();
   readonly editSupplier = output<void>();
-  /** Abrir "Repartir stock con Full". */
-  readonly editFull = output<void>();
-  /** Abrir el panel del envío a Full (unidades a mandar, "Mandé unidades"). */
-  readonly editFullPlan = output<void>();
   readonly selectToggle = output<void>();
 
   protected mlLabel = mlLabel;
@@ -118,8 +109,13 @@ export class PairCardComponent {
     return sku ? 'SKU ' + sku : null;
   }
 
+  /** En Envíos Full: el stock de ML es el de su depósito, no se compara con TN ni se escribe. */
+  get isFull(): boolean {
+    return this.pair().full === true;
+  }
+
   get isStockSynced(): boolean {
-    return this.displayStockML() === this.displayStockTN();
+    return this.isFull || this.displayStockML() === this.displayStockTN();
   }
 
   /** SKU efectivo del par, para el atajo "Configurar alerta" (ver Alertas → Reglas). */
@@ -134,6 +130,7 @@ export class PairCardComponent {
    */
   get stockBadge(): { label: string; icon: string; variant: 'ok' | 'warn' | 'busy' } {
     if (this.isStockQueued()) return { label: 'Actualizándose…', icon: 'ti-clock', variant: 'busy' };
+    if (this.isFull) return { label: 'En Full', icon: 'ti-truck', variant: 'busy' };
     return this.isStockSynced
       ? { label: 'Mismo stock', icon: 'ti-check', variant: 'ok' }
       : { label: 'Stock distinto', icon: 'ti-alert-triangle', variant: 'warn' };

@@ -62,6 +62,7 @@ before(async () => {
       tokens: storeState.tokens,
       getMlToken: async () => storeState.mlToken,
       addResolution: (e) => storeState.addResolutionCalls.push(e),
+      isFullMlItem: (id) => id === 'MLA-FULL',
     },
   });
   mock.module('../src/services/conflictsService.js', {
@@ -191,6 +192,26 @@ test('GET /: stockTotal suma el mínimo ML/TN por par y respeta el filtro activo
   const body = await res.json();
   // Solo el par 'X' (stock distinto) pasa el filtro; su stock vendible es el mínimo entre canales.
   assert.deepEqual(body.stockTotal, { units: 3, products: 1 });
+});
+
+test('GET /: un par en Full no cuenta como stock distinto y suma solo lo de TN', async () => {
+  analysisState.result.matched = [{ ml: { stock: 24 }, tn: { stock: 19 }, sku: '39045', full: true }];
+  const mismatch = await (await fetch(`${baseUrl}/?tab=coincidencias&filter=mismatch`)).json();
+  assert.equal(mismatch.matched.length, 0);
+  assert.deepEqual([mismatch.stockSummary.mismatch, mismatch.stockSummary.synced], [0, 1]);
+  const all = await (await fetch(`${baseUrl}/?tab=coincidencias`)).json();
+  assert.equal(all.stockTotal.units, 19);
+});
+
+test('POST /update-prices: en Full el stock de ML no se encola; TN sí se escribe', async () => {
+  storeState.tokens.tiendanube = { access_token: 'tn-tok', store_id: '5' };
+  const res = await fetch(`${baseUrl}/update-prices`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ itemId: 'MLA-FULL', productId: 1, variantId: 2, stockML: 10, stockTN: 10 }),
+  });
+  const body = await res.json();
+  assert.equal(body.mlStockTaskId, undefined);
+  assert.equal(body.tn, true);
 });
 
 test('GET /: withoutAlertRule=1 saca los que ya tienen regla ANTES de paginar', async () => {

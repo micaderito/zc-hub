@@ -5,6 +5,7 @@ import { SyncColaComponent } from './sync-cola.component';
 import { SyncStore } from '../sync.store';
 import { SyncService, PendingMlTask } from '../../../core/services/sync.service';
 import { createSyncServiceSpy, failedTask, flushQuery, syncTestProviders } from '../sync.testing';
+import { SessionService } from '../../../core/services/session.service';
 
 describe('SyncColaComponent', () => {
   let fixture: ComponentFixture<SyncColaComponent>;
@@ -88,6 +89,40 @@ describe('SyncColaComponent', () => {
 
       expect(component.pendingTasksError()).toBeNull();
       expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['sync', 'pendingTasks'] });
+    });
+
+    describe('deleteTask', () => {
+      it('pide confirmar, borra la tarea e invalida la query', async () => {
+        syncServiceSpy.getPendingTasks.and.returnValue(of({ tasks: [failedTask], total: 1, activeCount: 0, failedCount: 1 }));
+        spyOn(TestBed.inject(SessionService), 'isAdmin').and.returnValue(true);
+        await mount();
+        spyOn(queryClient, 'invalidateQueries').and.callThrough();
+        const button = (text: string) => ([...fixture.nativeElement.querySelectorAll('button')] as HTMLButtonElement[]).find((b) => b.textContent!.trim() === text)!;
+        button('Borrar').click();
+        fixture.detectChanges();
+        expect(syncServiceSpy.deleteTask).not.toHaveBeenCalled();
+        button('Sí, borrar').click();
+
+        expect(syncServiceSpy.deleteTask).toHaveBeenCalled();
+        expect(component.confirmDeleteId()).toBeNull();
+        expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['sync', 'pendingTasks'] });
+      });
+
+      it('no borra una que está corriendo; sí una pendiente o trabada', async () => {
+        await mount();
+        component.deleteTask({ ...failedTask, status: 'processing', stuck: false });
+        expect(syncServiceSpy.deleteTask).not.toHaveBeenCalled();
+        component.deleteTask({ ...failedTask, status: 'pending' });
+        component.deleteTask({ ...failedTask, status: 'processing', stuck: true });
+        expect(syncServiceSpy.deleteTask).toHaveBeenCalledTimes(2);
+      });
+
+      it('muestra el error si no se pudo borrar', async () => {
+        syncServiceSpy.deleteTask.and.returnValue(throwError(() => ({ error: { error: 'Se está ejecutando' } })));
+        await mount();
+        component.deleteTask(failedTask);
+        expect(component.pendingTasksError()).toBe('Se está ejecutando');
+      });
     });
 
     describe('retryTask', () => {

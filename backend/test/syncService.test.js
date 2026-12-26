@@ -113,7 +113,6 @@ before(async () => {
       extractSkuFromItem: (item) => item?.seller_sku ?? null,
       findItemIdsBySellerSku: async (_token, _seller, sku) => { mlState.skuSearches.push(sku); return mlState.bySku[sku] ?? []; },
       getShipment: async (_t, id) => mlState.shipments?.[id] ?? null,
-      getUserProductStock: async (_t, up) => mlState.upStock?.[up] ?? null,
     },
   });
   mock.module('node-fetch', { exports: { default: (url, opts) => Promise.resolve(tnFetchState.responder(url, opts)) } });
@@ -690,98 +689,6 @@ test('espejo con variaciones: lee el stock de la variación vendida, no el del �
   assert.deepEqual(puts, [{ stock: 4 }]);
 });
 
-test('onMercadoLibreOrderPaid: venta de una publi Full (SKU -FULL) no toca TN y queda como "Venta ML Full"', async () => {
-  setResolutionFromAnalysis(
-    [{ sku: 'CREANDO-FULL', itemId: 'MLA9', variationId: null }],
-    [{ sku: 'CREANDO', productId: 1, variantId: 11 }]
-  );
-
-  const results = await syncService.onMercadoLibreOrderPaid(
-    [{ item: { id: 'MLA9', title: 'Cuaderno' }, quantity: 2 }],
-    '901',
-    { id: '901', pack_id: '901' }
-  );
-
-  assert.equal(results.length, 1);
-  assert.equal(results[0].ok, true);
-  assert.equal(results[0].full, true);
-  assert.deepEqual(dbState.auditLogs, [], 'no se escribe nada del lado TN');
-  assert.equal(dbState.attributions.length, 1);
-  assert.equal(dbState.attributions[0].productLabel, 'Venta ML Full');
-  assert.equal(dbState.attributions[0].sku, 'CREANDO-FULL');
-  assert.equal(dbState.attributions[0].delta, -2);
-});
-
-test('publi que ML marca Full pero con el SKU de siempre (no se pasó a Full): sigue sincronizada con TN', async () => {
-  // ML le pone `inventory_id` apenas se la elige para una colecta, antes de que la mercadería salga.
-  // Sin el sufijo -FULL, para el hub es una publi normal.
-  setResolutionFromAnalysis(
-    [{ sku: 'CREANDO', itemId: 'MLA1', variationId: null, full: true }],
-    [{ sku: 'CREANDO', productId: 1, variantId: 11 }]
-  );
-  Object.assign(tokens.tiendanube, { access_token: 'tn-token', store_id: '777' });
-  const puts = [];
-  tnFetchState.responder = tnResponder(5, puts);
-
-  const results = await syncService.onMercadoLibreOrderPaid(
-    [{ item: { id: 'MLA1', title: 'Cuaderno' }, quantity: 1 }],
-    '902',
-    { id: '902', pack_id: '902' }
-  );
-  assert.equal(results[0].full, undefined);
-  assert.deepEqual(puts, [{ stock: 4 }], 'la venta descuenta en TN');
-
-  const { getMlItemBySku, isFullMlItem } = await import('../src/store.js');
-  assert.deepEqual(getMlItemBySku('CREANDO'), { itemId: 'MLA1', variationId: undefined }, 'una venta de TN la descuenta');
-  assert.equal(isFullMlItem('MLA1', null), false);
-});
-
-test('espejo: cancelación de una publi que ML marca Full con el SKU de siempre sí toca TN', async () => {
-  setResolutionFromAnalysis([{ sku: 'LLUVIA', itemId: 'MLA1', full: true }], [{ sku: 'LLUVIA', productId: 10, variantId: 20 }]);
-  Object.assign(tokens.tiendanube, { access_token: 'tn-token', store_id: '777' });
-  mlState.items = { MLA1: { id: 'MLA1', available_quantity: 3, seller_sku: 'LLUVIA', inventory_id: 'INV1' } };
-  const puts = [];
-  tnFetchState.responder = tnResponder(2, puts);
-
-  const plan = await syncService.planMlCancellationMirror(cancelledItems, 'ml-tok');
-  assert.deepEqual(plan.items.map(i => i.sku), ['LLUVIA']);
-});
-
-// ─── Opción de venta Full (mismo User Product, dos opciones con el mismo SKU) ─────────────
-
-const optionRows = () => [
-  { sku: 'AURA', itemId: 'MLA1', variationId: null, upId: 'U1', fullOption: true },
-  { sku: 'AURA', itemId: 'MLA9', variationId: null, upId: 'U1' },
-];
-
-test('opción Full: una venta que salió por Full no toca TN', async () => {
-  setResolutionFromAnalysis(optionRows(), [{ sku: 'AURA', productId: 1, variantId: 11 }]);
-  Object.assign(tokens.tiendanube, { access_token: 'tn-token', store_id: '777' });
-  const puts = [];
-  tnFetchState.responder = tnResponder(5, puts);
-  const results = await syncService.onMercadoLibreOrderPaid(
-    [{ item: { id: 'MLA1', title: 'Aura', seller_sku: 'AURA' }, quantity: 1 }],
-    '950',
-    { id: '950', shipping: { id: 1, logistic_type: 'fulfillment' } }
-  );
-  assert.equal(results[0].full, true);
-  assert.deepEqual(puts, []);
-});
-
-test('opción Full: una venta con envío propio (mercadería todavía sin mandar) descuenta TN', async () => {
-  setResolutionFromAnalysis(optionRows(), [{ sku: 'AURA', productId: 1, variantId: 11 }]);
-  Object.assign(tokens.tiendanube, { access_token: 'tn-token', store_id: '777' });
-  const puts = [];
-  tnFetchState.responder = tnResponder(5, puts);
-  const results = await syncService.onMercadoLibreOrderPaid(
-    [{ item: { id: 'MLA1', title: 'Aura', seller_sku: 'AURA' }, quantity: 2 }],
-    '951',
-    { id: '951', shipping: { id: 2, logistic_type: 'xd_drop_off' } }
-  );
-  assert.equal(results[0].full, undefined);
-  assert.deepEqual(puts, [{ stock: 3 }]);
-});
-
 test('orderShipmentLogistic: usa la de la orden; si no, el envío (con memo); sin datos null', async () => {
   let calls = 0;
   const getShipment = async () => { calls++; return { logistic: { type: 'FULFILLMENT' } }; };
@@ -792,16 +699,68 @@ test('orderShipmentLogistic: usa la de la orden; si no, el envío (con memo); si
   assert.equal(await syncService.orderShipmentLogistic({}, { token: 't', getShipment }), null);
 });
 
-test('espejo: con stock en Full, el stock de ML que se espeja es el propio (selling_address)', async () => {
-  setResolutionFromAnalysis(optionRows(), [{ sku: 'AURA', productId: 1, variantId: 11 }]);
+// ─── Publicaciones en Full: el hub no toca su stock (lib/mlFull.js) ──────────────────────
+
+const FULL_ROW = { sku: '39045', itemId: 'MLA1', variationId: null, fulfillment: true };
+const TN_ROW = { sku: '39045', productId: 1, variantId: 11 };
+const paid = (order) => syncService.onMercadoLibreOrderPaid([{ item: { id: 'MLA1', title: 'Separadores' }, quantity: 2 }], order.id, order);
+
+function tnAt(stock) {
   Object.assign(tokens.tiendanube, { access_token: 'tn-token', store_id: '777' });
-  mlState.items = { MLA9: { id: 'MLA9', available_quantity: 14, seller_sku: 'AURA', user_product_id: 'U1' } };
-  mlState.upStock = { U1: { locations: [{ type: 'meli_facility', quantity: 10 }, { type: 'selling_address', quantity: 4 }] } };
-  tnFetchState.responder = tnResponder(3, []);
-  const plan = await syncService.planMlCancellationMirror(
-    [{ item: { id: 'MLA9', title: 'Aura' }, quantity: 1 }], 'ml-tok', { id: '952', shipping: { logistic_type: 'xd_drop_off' } }
-  );
-  assert.equal(plan.ok, true);
-  assert.equal(plan.items[0].mlStock, 4);
-  mlState.upStock = null;
+  const puts = [];
+  tnFetchState.responder = tnResponder(stock, puts);
+  return puts;
+}
+
+test('Full: una venta que despacha Full no toca TN y queda como "Venta ML Full"', async () => {
+  setResolutionFromAnalysis([FULL_ROW], [TN_ROW]);
+  const puts = tnAt(5);
+  const results = await paid({ id: '950', shipping: { id: 1, logistic_type: 'fulfillment' } });
+  assert.equal(results[0].full, true);
+  assert.deepEqual(puts, []);
+  assert.equal(dbState.attributions[0].productLabel, 'Venta ML Full');
+  assert.equal(dbState.attributions[0].delta, -2);
+});
+
+test('Full: manda el envío, no la publicación: con envío propio descuenta TN', async () => {
+  setResolutionFromAnalysis([FULL_ROW], [TN_ROW]);
+  const puts = tnAt(5);
+  const results = await paid({ id: '951', shipping: { id: 2, logistic_type: 'xd_drop_off' } });
+  assert.equal(results[0].full, undefined);
+  assert.deepEqual(puts, [{ stock: 3 }]);
+});
+
+test('Full: sin dato del envío vale la foto del catálogo', async () => {
+  setResolutionFromAnalysis([FULL_ROW], [TN_ROW]);
+  const puts = tnAt(5);
+  assert.equal((await paid({ id: '952' }))[0].full, true);
+  assert.deepEqual(puts, []);
+});
+
+test('Full: una venta o cancelación de TN no encola nada en ML (era la tarea que quedaba trabada)', async () => {
+  setResolutionFromAnalysis([FULL_ROW], [TN_ROW]);
+  assert.deepEqual(await syncService.deductStockMercadoLibre('39045', 1), { ok: true, full: true });
+  assert.deepEqual(await syncService.restoreStockMercadoLibre('39045', 1), { ok: true, full: true });
+  assert.equal(dbState.enqueuedTasks.length, 0);
+});
+
+test('Full: si otra publicación normal vende el SKU, se descuenta esa', async () => {
+  const normal = { sku: '39045', itemId: 'MLA2', variationId: null };
+  for (const rows of [[FULL_ROW, normal], [normal, FULL_ROW]]) {
+    dbState.enqueuedTasks.length = 0;
+    setResolutionFromAnalysis(rows, [TN_ROW]);
+    await syncService.deductStockMercadoLibre('39045', 1);
+    assert.equal(dbState.enqueuedTasks[0].itemId, 'MLA2');
+  }
+});
+
+test('Full, espejo de cancelación: la despachó Full → se saltea; envío propio y ahora en Full → revisión manual', async () => {
+  setResolutionFromAnalysis([FULL_ROW], [TN_ROW]);
+  tnAt(5);
+  mlState.items = { MLA1: { id: 'MLA1', available_quantity: 20, seller_sku: '39045', shipping: { logistic_type: 'fulfillment' } } };
+  const lines = [{ item: { id: 'MLA1', title: 'Separadores' }, quantity: 1 }];
+  const byFull = await syncService.planMlCancellationMirror(lines, 'tok', { id: '960', shipping: { logistic_type: 'fulfillment' } });
+  assert.deepEqual([byFull.ok, byFull.items], [true, []]);
+  const own = await syncService.planMlCancellationMirror(lines, 'tok', { id: '961', shipping: { logistic_type: 'drop_off' } });
+  assert.equal(own.ok, false);
 });

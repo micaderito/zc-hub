@@ -52,7 +52,7 @@ describe('PairCardComponent', () => {
   });
 
   function setInputs(overrides: {
-    pair?: { ml: MlRow; tn: TnRow; sku?: string };
+    pair?: { ml: MlRow; tn: TnRow; sku?: string; full?: boolean };
     prices?: PairPrices;
     displayStockML?: number;
     displayStockTN?: number;
@@ -90,36 +90,12 @@ describe('PairCardComponent', () => {
     expect(chip.textContent?.trim()).toBe('7 en depósito');
   });
 
-  it('con envío a Full por opción de venta muestra las dos opciones y el chip abre el panel del envío', () => {
-    setInputs();
+  it('en Full muestra el chip, no compara el stock y guarda solo TN', () => {
+    setInputs({ pair: { ml: makeMlRow({ stock: 24 }), tn: makeTnRow({ stock: 19 }), sku: '39045', full: true }, displayStockML: 24, displayStockTN: 19 });
     const el: HTMLElement = fixture.nativeElement;
-    expect(el.querySelector('.sale-opts')).toBeNull();
-    fixture.componentRef.setInput('fullPlan', {
-      key: 'ml:MLA1',
-      productName: 'Agenda Aura',
-      label: 'Full · a mandar 6',
-      title: 'Envío a Full',
-      editable: true,
-      options: [
-        { kind: 'full', label: 'Venta Full', price: '$50.000', nextPrice: '$54.100', note: 'Vende con tu stock hasta que ML reciba la mercadería' },
-        { kind: 'normal', label: 'Venta normal', price: '$50.000', nextPrice: null, note: '10 u. compartidas · sincroniza con TN' },
-      ],
-    });
-    fixture.detectChanges();
-    const opts = Array.from(el.querySelectorAll('.sale-opt'));
-    expect(opts.length).toBe(2);
-    expect(opts[0].classList).toContain('is-full');
-    expect(opts[0].textContent).toContain('→ $54.100 al activarse');
-    expect(opts[1].getAttribute('title')).toContain('10 u. compartidas');
-
-    let opened = 0;
-    let collapsed = 0;
-    component.editFullPlan.subscribe(() => opened++);
-    component.toggleCollapse.subscribe(() => collapsed++);
-    const chip = Array.from(el.querySelectorAll<HTMLButtonElement>('button.full-chip')).find((b) => b.textContent?.includes('a mandar 6'))!;
-    chip.click();
-    expect(opened).toBe(1);
-    expect(collapsed).toBe(0, 'tocar el chip no pliega la tarjeta');
+    expect(el.querySelector('.full-chip')?.textContent).toContain('Full 24');
+    expect(component.stockBadge.label).toBe('En Full');
+    expect(el.querySelector('.btn-sync')?.textContent).toContain('Guardar en TN');
   });
 
   it('debería usar el SKU de ML como fallback cuando el par no tiene sku propio', () => {

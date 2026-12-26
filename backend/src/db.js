@@ -249,8 +249,6 @@ export async function initDb() {
       );
     `);
     await p.query(`INSERT INTO pricing_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;`);
-    // Costos de Envíos Full (almacenamiento, colecta…): lib/pricing.js buildFullSettings.
-    await p.query(`ALTER TABLE pricing_settings ADD COLUMN IF NOT EXISTS full_settings JSONB;`);
 
     // Tramos de comisión fija de ML: hasta max_price (precio publicado), la fija es fixed_fee.
     // NULL en max_price = tramo superior (sin tope). Precargados con los del Excel.
@@ -659,33 +657,6 @@ export async function initDb() {
       );
     `);
     await p.query(`CREATE INDEX IF NOT EXISTS idx_deposito_movements_item ON deposito_movements (item_id, created_at DESC);`);
-    // Envíos Full por "opción de venta" (lib/mlFull.js): cuántas unidades de un SKU se van a mandar
-    // al depósito de ML. El stock se carga entero en la publicación (lo de Full + lo propio) y se
-    // descuenta lo mandado cuando la usuaria confirma "Mandé unidades a Full". Un plan abierto
-    // (planned/sent) por SKU.
-    await p.query(`
-      CREATE TABLE IF NOT EXISTS ml_full_plans (
-        id SERIAL PRIMARY KEY,
-        group_key VARCHAR(128),
-        sku VARCHAR(255) NOT NULL,
-        up_id VARCHAR(64),
-        full_item_id VARCHAR(64),
-        normal_item_id VARCHAR(64),
-        units INTEGER NOT NULL DEFAULT 0 CHECK (units >= 0),
-        status VARCHAR(16) NOT NULL DEFAULT 'planned' CHECK (status IN ('planned', 'sent', 'active', 'cancelled')),
-        sent_units INTEGER,
-        sent_at TIMESTAMPTZ,
-        active_at TIMESTAMPTZ,
-        needs_confirm BOOLEAN NOT NULL DEFAULT FALSE,
-        actor VARCHAR(128),
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-    `);
-    await p.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_ml_full_plans_open ON ml_full_plans (sku) WHERE status IN ('planned', 'sent');`);
-    // Precio Full guardado por el asistente: se aplica cuando ML recibe la mercadería (mlFullPlans.js).
-    await p.query(`ALTER TABLE ml_full_plans ADD COLUMN IF NOT EXISTS full_price NUMERIC(12,2);`);
-    await p.query(`ALTER TABLE ml_full_plans ADD COLUMN IF NOT EXISTS price_applied_at TIMESTAMPTZ;`);
     // Precarga los dos insumos de embalaje que ya se guardan en Marañón. Solo si la tabla está
     // vacía: así una fila borrada a mano (ya no se compra ese insumo) no resucita en cada reinicio.
     const depositoCount = await p.query(`SELECT COUNT(*)::int AS n FROM deposito_stock`);
@@ -1868,6 +1839,35 @@ export async function retryMlTask(taskId) {
   }
 }
 
+/**
+ * Borra una tarea de la cola para no reintentarla más. No toca nada en ML ni en TN.
+ *
+ * Solo lo que no está corriendo: 'failed', 'pending' o 'processing' con el lock vencido (mismo
+ * criterio que `retryMlTask`). Si la tarea era de un "Aplicar" de Precios, esa fila queda como
+ * fallida: sin la tarea, su estado se leería "en cola" para siempre (APPLY_ITEM_STATUS_SQL).
+ */
+export async function deleteMlTask(taskId) {
+  const p = getPool();
+  if (!p) return false;
+  const r = await p.query(
+    `WITH gone AS (
+       DELETE FROM ml_pending_tasks
+       WHERE id = $1
+         AND (status IN ('failed', 'pending')
+              OR (status = 'processing' AND locked_at IS NOT NULL
+                  AND locked_at < NOW() - ($2::int * INTERVAL '1 millisecond')))
+       RETURNING id
+     ), marked AS (
+       UPDATE price_apply_items
+       SET status = 'failed', reason = 'Se borró de la Cola ML sin aplicarse', updated_at = NOW()
+       WHERE channel = 'ml' AND status = 'queued' AND ml_task_id IN (SELECT id FROM gone)
+     )
+     SELECT id FROM gone`,
+    [taskId, MLTASK_STALE_LOCK_MS]
+  );
+  return r.rows.length > 0;
+}
+
 /** Estado puntual de una tarea (cualquier status, incluido done). */
 export async function getMlTaskStatus(taskId) {
   const p = getPool();
@@ -1919,7 +1919,7 @@ export async function getPricingSettings() {
               free_shipping_threshold AS "freeShippingThreshold", card_multiplier AS "cardMultiplier",
               round_step AS "roundStep", default_margin_pct AS "defaultMarginPct",
               default_discount_1 AS "defaultDiscount1", default_discount_2 AS "defaultDiscount2",
-              full_settings AS "fullSettings", updated_at AS "updatedAt"
+              updated_at AS "updatedAt"
        FROM pricing_settings WHERE id = 1`
     );
     const row = r.rows[0];
@@ -1939,7 +1939,6 @@ export async function getPricingSettings() {
       defaultMarginPct: num(row.defaultMarginPct),
       defaultDiscount1: num(row.defaultDiscount1),
       defaultDiscount2: num(row.defaultDiscount2),
-      fullSettings: row.fullSettings ?? null,
       updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
       tiers: tiersRes.rows.map((t) => ({
         maxPrice: t.maxPrice == null ? Infinity : Number(t.maxPrice),
@@ -1969,10 +1968,6 @@ export async function savePricingSettings(patch = {}) {
       vals.push(Number(patch[key]));
       sets.push(`${col} = $${vals.length}`);
     }
-  }
-  if (patch.fullSettings && typeof patch.fullSettings === 'object') {
-    vals.push(JSON.stringify(patch.fullSettings));
-    sets.push(`full_settings = $${vals.length}::jsonb`);
   }
   if (sets.length === 0) return true;
   try {
@@ -5129,156 +5124,4 @@ export async function listActivePublicationEdits() {
     console.error('listActivePublicationEdits:', e.message);
     return {};
   }
-}
-
-/**
- * Ventas de los últimos `days` días de un conjunto de SKUs, para sugerir el reparto de stock al
- * pasar una publi a Full (services/mlFullSetup.js). Devuelve
- * `{ ml: [{ sku, itemId, variationId, qty }], tn: Map<sku, qty> }`.
- * - ML sale de `ml_sales_items` (las facturadas; canceladas y devueltas no cuentan).
- * - TN sale de `sync_audit` (`channel_sale = 'tiendanube'`, origen venta). Una venta deja más de
- *   una fila (el espejo en ML y el lado TN), así que se toma una por orden + SKU.
- */
-export async function getRecentSalesBySku(skus, days = 30) {
-  const p = getPool();
-  const out = { ml: [], tn: new Map() };
-  const list = [...new Set((skus || []).filter(Boolean))];
-  if (!p || !list.length) return out;
-  try {
-    const ml = await p.query(
-      `SELECT i.sku, i.item_id, i.variation_id, SUM(i.quantity)::int AS qty
-       FROM ml_sales_items i JOIN ml_sales_orders o ON o.order_id = i.order_id
-       WHERE i.sku = ANY($1) AND o.date_created >= NOW() - ($2::int * INTERVAL '1 day')
-         AND o.computed_status = 'facturada'
-       GROUP BY i.sku, i.item_id, i.variation_id`,
-      [list, days]
-    );
-    out.ml = ml.rows.map((r) => ({ sku: r.sku, itemId: r.item_id, variationId: r.variation_id || null, qty: Number(r.qty) || 0 }));
-    const tn = await p.query(
-      `SELECT sku, SUM(qty)::int AS qty FROM (
-         SELECT sku, order_id, MAX(quantity) AS qty FROM sync_audit
-         WHERE channel_sale = 'tiendanube' AND COALESCE(source, 'venta') = 'venta'
-           AND sku = ANY($1) AND created_at >= NOW() - ($2::int * INTERVAL '1 day')
-         GROUP BY sku, order_id
-       ) t GROUP BY sku`,
-      [list, days]
-    );
-    for (const r of tn.rows) out.tn.set(r.sku, Number(r.qty) || 0);
-  } catch (e) {
-    console.error('getRecentSalesBySku:', e.message);
-  }
-  return out;
-}
-
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Envíos Full por opción de venta (`ml_full_plans`). Ver lib/mlFull.js y services/mlFullPlans.js.
-// ─────────────────────────────────────────────────────────────────────────────
-
-function mapFullPlan(r) {
-  if (!r) return null;
-  const iso = (d) => (d ? new Date(d).toISOString() : null);
-  return {
-    id: r.id,
-    groupKey: r.group_key,
-    sku: r.sku,
-    upId: r.up_id,
-    fullItemId: r.full_item_id,
-    normalItemId: r.normal_item_id,
-    units: r.units,
-    status: r.status,
-    sentUnits: r.sent_units,
-    sentAt: iso(r.sent_at),
-    activeAt: iso(r.active_at),
-    needsConfirm: !!r.needs_confirm,
-    fullPrice: r.full_price != null ? Number(r.full_price) : null,
-    priceAppliedAt: iso(r.price_applied_at),
-    actor: r.actor,
-    createdAt: iso(r.created_at),
-    updatedAt: iso(r.updated_at),
-  };
-}
-
-/**
- * Crea o actualiza el plan abierto del SKU (idempotente: reintentar el asistente no duplica).
- * Un plan ya `sent` solo actualiza los ids; las unidades de uno enviado no se cambian acá.
- */
-export async function upsertFullPlan({ groupKey, sku, upId, fullItemId, normalItemId, units, actor = null, fullPrice = null }) {
-  const p = getPool();
-  if (!p) throw new Error('Sin base de datos');
-  const r = await p.query(
-    `INSERT INTO ml_full_plans (group_key, sku, up_id, full_item_id, normal_item_id, units, actor, full_price)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     ON CONFLICT (sku) WHERE status IN ('planned', 'sent') DO UPDATE SET
-       group_key = EXCLUDED.group_key,
-       up_id = COALESCE(EXCLUDED.up_id, ml_full_plans.up_id),
-       full_item_id = COALESCE(EXCLUDED.full_item_id, ml_full_plans.full_item_id),
-       normal_item_id = COALESCE(EXCLUDED.normal_item_id, ml_full_plans.normal_item_id),
-       units = CASE WHEN ml_full_plans.status = 'planned' THEN EXCLUDED.units ELSE ml_full_plans.units END,
-       full_price = COALESCE(EXCLUDED.full_price, ml_full_plans.full_price),
-       updated_at = NOW()
-     RETURNING *`,
-    [groupKey ?? null, sku, upId ?? null, fullItemId ?? null, normalItemId ?? null, Math.max(0, Math.floor(Number(units) || 0)), actor, Number(fullPrice) > 0 ? Number(fullPrice) : null]
-  );
-  return mapFullPlan(r.rows[0]);
-}
-
-/** Planes de Full. `open` = solo planned/sent (más los activos de los últimos `recentActiveDays`); `skus` filtra. */
-export async function listFullPlans({ open = false, skus = null, recentActiveDays = 0 } = {}) {
-  const p = getPool();
-  if (!p) return [];
-  const where = [];
-  const params = [];
-  if (open && recentActiveDays > 0) {
-    params.push(String(recentActiveDays));
-    where.push(`(status IN ('planned', 'sent') OR (status = 'active' AND active_at > NOW() - ($${params.length} || ' days')::interval))`);
-  } else if (open) {
-    where.push(`status IN ('planned', 'sent')`);
-  }
-  if (Array.isArray(skus)) {
-    if (!skus.length) return [];
-    params.push(skus);
-    where.push(`sku = ANY($${params.length})`);
-  }
-  const r = await p.query(
-    `SELECT * FROM ml_full_plans ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, id DESC`,
-    params
-  );
-  return r.rows.map(mapFullPlan);
-}
-
-export async function getFullPlan(id) {
-  const p = getPool();
-  if (!p) return null;
-  const r = await p.query(`SELECT * FROM ml_full_plans WHERE id = $1`, [id]);
-  return mapFullPlan(r.rows[0]);
-}
-
-const FULL_PLAN_FIELDS = {
-  units: 'units', status: 'status', sentUnits: 'sent_units', sentAt: 'sent_at', activeAt: 'active_at',
-  needsConfirm: 'needs_confirm', fullPrice: 'full_price', priceAppliedAt: 'price_applied_at', fullItemId: 'full_item_id', normalItemId: 'normal_item_id', upId: 'up_id',
-};
-
-/**
- * Cambia campos del plan. `onlyStatus` (array) = solo si está en alguno de esos estados (evita
- * pisar un cambio concurrente). Devuelve el plan actualizado o null si no cambió nada.
- */
-export async function updateFullPlan(id, fields, { onlyStatus = null } = {}) {
-  const p = getPool();
-  if (!p) throw new Error('Sin base de datos');
-  const sets = [];
-  const params = [id];
-  for (const [k, col] of Object.entries(FULL_PLAN_FIELDS)) {
-    if (!(k in fields)) continue;
-    params.push(fields[k]);
-    sets.push(`${col} = $${params.length}`);
-  }
-  if (!sets.length) return getFullPlan(id);
-  let where = 'id = $1';
-  if (onlyStatus?.length) {
-    params.push(onlyStatus);
-    where += ` AND status = ANY($${params.length})`;
-  }
-  const r = await p.query(`UPDATE ml_full_plans SET ${sets.join(', ')}, updated_at = NOW() WHERE ${where} RETURNING *`, params);
-  return mapFullPlan(r.rows[0]);
 }

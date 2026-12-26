@@ -51,9 +51,6 @@
           <span>Actualizando {{ pendingUpdatesCount() }} producto{{ pendingUpdatesCount() !== 1 ? 's' : '' }}…</span>
         </div>
       }
-      @if (fullNotice()) {
-        <div class="alert ok" role="status">{{ fullNotice() }}</div>
-      }
       @if (saveError) {
         <div class="alert error">{{ saveError }}</div>
       }
@@ -118,8 +115,6 @@
                   [pair]="pair"
                   [packName]="getPairPackName(pair)"
                   [depositoStock]="getPairDepositoStock(pair)"
-                  [fullStock]="getPairFull(pair)?.full?.stock ?? null"
-                  [fullPlan]="getPairFullPlan(pair)"
                   [stockML]="getDisplayStock(pair, 'ml')"
                   [stockTN]="getDisplayStock(pair, 'tn')"
                   [priceML]="getPairPrices(pair).priceML"
@@ -193,10 +188,6 @@
                   [pair]="pair"
                   [packName]="getPairPackName(pair)"
                   [depositoStock]="getPairDepositoStock(pair)"
-                  [fullStock]="getPairFull(pair)?.full?.stock ?? null"
-                  [fullPlan]="getPairFullPlan(pair)"
-                  (editFull)="openFullSplit(pair)"
-                  (editFullPlan)="openFullPlan(pair)"
                   [hasAlert]="pairHasAlert(pair)"
                   [supplierLabel]="pairSupplierLabel(pair)"
                   [selectable]="!session.isReadOnly() && !!pairSku(pair)"
@@ -273,8 +264,6 @@
       [stockQueued]="isPairStockQueued(pair)"
       [packName]="getPairPackName(pair)"
       [depositoStock]="getPairDepositoStock(pair)"
-      [fullStock]="getPairFull(pair)?.full?.stock ?? null"
-                  [fullPlan]="getPairFullPlan(pair)"
       [supplierLabel]="pairSupplierLabel(pair)"
       [hasAlert]="pairHasAlert(pair)"
       (closed)="phoneOpenId.set(null)"
@@ -282,29 +271,12 @@
       (updatePrices)="phoneOpenId.set(null); updatePrices(pair)"
       (showHistory)="phoneOpenId.set(null); openHistory(pair)"
       (editSupplier)="phoneOpenId.set(null); openSupplier(pair)"
-      (editFull)="phoneOpenId.set(null); openFullSplit(pair)"
-      (editFullPlan)="phoneOpenId.set(null); openFullPlan(pair)"
     />
-  }
-
-  @if (fullSplit(); as fs) {
-    <zc-full-split-dialog [productKey]="fs.key" [productName]="fs.productName" [reserves]="[fs]"
-                          (applied)="onFullSplitApplied($event)" (done)="onFullSplitDone($event)" (closed)="fullSplit.set(null)" />
-  }
-
-  @if (fullPlanOpen(); as fo) {
-    <zc-bottom-sheet title="Envío a Full" [subtitle]="fo.productName" [dialog]="true" (closed)="fullPlanOpen.set(null)">
-      @if (fullPlanOpenPlans().length) {
-        <zc-full-plans [productKey]="fo.key" [plans]="fullPlanOpenPlans()" [embedded]="true" (changed)="onFullPlanChanged($event)" />
-      } @else {
-        <p class="muted">Este envío ya no está abierto.</p>
-      }
-    </zc-bottom-sheet>
   }
 
   <!-- Historial del producto (ML y TN juntos, por SKU) -->
   @if (historySku(); as sku) {
-    <zc-product-history-dialog [sku]="sku" [mlStock]="historyStock().ml" [tnStock]="historyStock().tn"
+    <zc-product-history-dialog [sku]="sku" [mlStock]="historyStock().ml" [tnStock]="historyStock().tn" [full]="historyStock().full"
                                 (closed)="historySku.set(null)" />
   }
 

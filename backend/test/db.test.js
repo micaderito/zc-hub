@@ -791,6 +791,17 @@ test('retryMlTask: error de query → false', async () => {
   assert.equal(await db.retryMlTask(1), false);
 });
 
+test('deleteMlTask: borra falladas, pendientes y trabadas (nunca una viva) y cierra su fila de "Aplicar"', async () => {
+  let sqlSeen = '';
+  state.responder = (sql) => { sqlSeen = sql; return { rows: [{ id: 990 }], rowCount: 1 }; };
+  assert.equal(await db.deleteMlTask(990), true);
+  assert.ok(sqlSeen.includes("status IN ('failed', 'pending')"));
+  assert.ok(sqlSeen.includes('locked_at <'), 'una processing solo con el lock vencido');
+  assert.ok(sqlSeen.includes('UPDATE price_apply_items'));
+  state.responder = () => ({ rows: [], rowCount: 0 });
+  assert.equal(await db.deleteMlTask(990), false);
+});
+
 test('getMlTaskStatus: devuelve la fila o null', async () => {
   state.responder = () => ({ rows: [{ id: 1, status: 'done' }] });
   assert.deepEqual(await db.getMlTaskStatus(1), { id: 1, status: 'done' });

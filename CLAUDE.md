@@ -230,6 +230,11 @@ En la UI (tab **Cola ML**) esas tareas se muestran como **Trabada** (no "En proc
 botón Reintentar; `retryMlTask` acepta `failed` o `processing` con lock vencido, nunca una
 `processing` viva.
 
+**Borrar una tarea** (2026-12-26, `DELETE /api/sync/pending-tasks/:id`, `deleteMlTask`): botón
+**Borrar** al lado de Reintentar (pide confirmar; solo admin), para lo que ya no se quiere aplicar. Vale
+para `failed`, `pending` y `processing` con lock vencido; una viva da 409. No escribe nada en ML ni TN.
+Si era de un "Aplicar" de Precios, esa fila queda como fallida ("Se borró de la Cola ML sin aplicarse").
+
 ### Depósito Marañón: stock aparte de ML/TN
 
 Sección (`/deposito`, tabla `deposito_stock`) para llevar el stock físico guardado en el depósito
@@ -1630,196 +1635,27 @@ página web. Es el mismo build de GitHub Pages (`/zc-hub/`), no hay un deploy ap
     Packs queda igual. Specs: `describe('en el celular …')` en `precio-stock.component.spec.ts`
     (mockea `matchMedia`).
 
-### Envíos Full de ML: publis con stock propio que no sincronizan
+### Envíos Full de ML: solo se muestra cuáles están en Full
 
-Diseño: `docs/plans/2026-12-01-ml-full-design.md` (prototipo `docs/prototype/ml-full.html`). Sin
-Flex, una publi en Full solo tiene el stock del depósito de ML, así que la publi original (la que
-posiciona) pasa a Full con SKU `<SKU>-FULL` y una copia nueva con el SKU de siempre sigue vendiendo
-con drop_off, sincronizada con TN. Primer retiro de ML: 2026-12-11.
+Hasta 2026-12-26 el hub pasaba publicaciones a Full (asistente, opciones de venta, reserva, envíos,
+precio Full). Se sacó todo: sin Flex no se puede seguir vendiendo desde el depósito propio, así que la
+usuaria no usa más Full. Quedan algunas publicaciones hasta que se venda lo que hay en el depósito de ML.
 
-**Fase 1 (guardas, 2026-12-01).** `lib/mlFull.js`: una publi es Full **solo si su SKU termina en
-`-FULL`** (exacto: `39000-CORAZONES` no). La marca de ML (`inventory_id` en el ítem/variación, o
-`shipping.logistic_type = fulfillment`; la foto guarda `full: true` solo cuando aplica, por egress)
-**sola no alcanza**: ML la pone apenas se elige la publi para una colecta, antes de que la mercadería
-salga, y desvinculaba publis que la usuaria todavía no había pasado (incidente 2026-12-02). Dentro de
-una publi `-FULL`, la marca de ML separa `preparando` (sin marca: es su reserva) de `en_full`
-(`mlItemIsInFull`: marca de ML + sufijo).
-- `store.js`: una fila Full nunca entra a `skuToMlItem` (una venta de TN descuenta la publi normal),
-  sigue en el índice inverso y queda en `fullMlKeys` (`isFullMlItem`).
-- Venta de ML de una publi Full (`onMercadoLibreOrderPaid`): no toca TN, se registra el lado ML como
-  "Venta ML Full". Cancelación (webhook + `planMlCancellationMirror`) y devolución
-  (`insertPendingReturnsForOrder`): no tocan TN ni abren devolución pendiente.
-- Cola ML: `stock_ml`/`stock_ml_set` sobre una publi `-FULL` que ML ya tiene en Full falla con mensaje
-  claro (en preparación sí se escribe: es su reserva; una con la marca de ML y el SKU de siempre, también).
-- Conflictos (`computeAnalysis`): las filas Full van aparte en `fullML`, no son "solo ML" ni duplicados.
-  Alertas/Pedidos (`buildStockBySku`, sueltos de Pedidos) no cuentan su stock como propio.
-- Publicaciones: la publi Full va en el MISMO producto que la normal de su SKU base (excepción a
-  "dos publis de ML nunca se juntan"), con chip "Full", sin Vincular, `hasFull`/`fullStock`; "Editar
-  publicación" edita solo la normal.
-- Para despachar no cambia: excluye por la logística del envío, así que las ventas de la original se
-  ven hasta el retiro y las despachadas por Full desaparecen solas.
-
-**Fase 2: asistente "Pasar a Full" (2026-12-01).** Botón en Publicaciones → producto (admin, solo si
-todavía no tiene publi Full) → `zc-full-setup-dialog` (hoja en el celular). `GET
-/api/hub-products/:key/full-plan` arma las publicaciones elegibles (una ficha UP = una publicación con
-un ítem por variante) con la reserva sugerida (`suggestReserve`: stock × parte de las ventas de 30
-días por esa publi, `getRecentSalesBySku`; sin ventas la mitad; ≥ 1 por lado con stock ≥ 2).
-`POST /:key/full` encola un job del publish worker (`kind: 'full'`, `services/mlFullSetup.js`), una
-unidad por paso y en este orden: `copy:<sku>` (POST /items de la copia con el SKU de siempre y el
-stock de la copia; idempotente con `findItemIdsBySellerSku` excluyendo las originales; si falla, no
-sigue) → `rename:<sku>` (original a `-FULL`) → `stock:<sku>` (original = reserva por Cola ML, TN =
-stock de la copia). Una clásica se copia entera como ficha UP (la cuenta no puede crear
-`variations[]`); las variantes que no van a Full quedan en 0 en la original. Progreso con
-`GET /api/products/jobs/:id`; reintentar desde Publicaciones → Historial no duplica lo hecho.
-La reserva de la original viaja con `contextJson.fullReserve` (ML puede tener ya su marca de Full
-porque se la eligió para un envío, y sin eso la Cola ML la frenaba) y `stock:<sku>` espera hasta 45 s
-a la Cola ML: queda en error si ML no la aplicó. Incidente 2026-12-06: el paso daba "Full 12" al
-encolar, la tarea fallaba en la cola y la original de Negro quedó con sus 25.
-**Fichas de User Products: opción de venta, no copia (incidente 2026-12-07, Agenda Aura).** Confirmado
-contra ML real: la copia de una ficha UP con un código universal (GTIN) quedó en el MISMO User Product que
-la original. Ahí el SKU y el stock son del User Product (solo el precio, el tipo de publicación y el envío
-son de cada ítem), así que renombrar la original a `-FULL` renombró las copias y TN quedó sin par. Es el
-modelo de ML a propósito ("Agregar opción de venta", lo que recomienda su soporte), así que el hub se
-adapta en vez de pelearlo:
-- **Asistente** (`isOptionMode`, `format === 'up'`): pasos `option:<sku>` (`POST
-  /user-products/{id}/items` con `buildOptionBody`: precio, categoría, moneda, modo de compra, tipo de
-  publicación, envío y garantía; el resto lo hereda y ML rechaza que se mande; idempotente con
-  `findItemIdsByUserProduct`) → `plan:<sku>` (guarda en `ml_full_plans` cuántas unidades se mandan y el
-  precio Full, `full_price`). No se renombra ni se toca stock: la usuaria carga TODO su stock en la
-  publicación y la original es la que manda a Full desde ML.
-  **Ficha migrada desde una clásica** (2026-12-09): en esas, ML rechaza la opción nueva con *"The attributes
-  [seller_package_height, …] are all required"*. `addOption` reintenta una vez mandando las medidas de la
-  original (`packageAttrsOf`: sus `SELLER_PACKAGE_*` o `shipping.dimensions`); si no tiene las cuatro, el
-  paso falla pidiendo cargarlas en ML. El aviso de `UNITS_PER_PACKAGE` que viene en el mismo error es solo
-  una advertencia. Sin verificar todavía contra ML real que con eso la acepte.
-  **El precio Full se pone recién cuando ML recibe la mercadería** (2026-12-08): ponerlo al crear la opción
-  dejaba a la original vendiendo con envío propio al precio de Full (Aura a $54.100 mientras tanto).
-  `checkFullActivations` lo encola por la Cola ML (`applyPlanFullPrice`, una vez, `price_applied_at`) al
-  detectar `meli_facility`. **Una clásica (o un ítem sin User
-  Product) NUNCA se duplica** (2026-12-08, a pedido de la usuaria: la copia de la agenda 39000 creó dos
-  fichas y le cambió el SKU a la original): el asistente la muestra bloqueada ("migrala en Mercado Libre"),
-  `buildFullSetupPayload` da 400 y `runFullSetup` falla sin tocar nada si le llega un job viejo de copia.
-  Se migra desde ML (UPtin) y recién ahí se le agrega la opción de venta.
-- **Cuál es la Full** (`markFullOptions`, en cada `storeSnapshot`): en un User Product con 2+ ítems, el de
-  logística `fulfillment`, si no el `full_item_id` de su plan de Full (`fullPlanItemIds`), y si no el único
-  con la marca de ML queda `fullOption: true`. La marca de ML (`inventory_id`) es del User Product: apenas se
-  arma el envío la tienen TODAS las opciones (Aura 2026-12-08: Productos las escondía como repetidas), por eso
-  manda el plan. `isFullRow` lo cuenta
-  como Full (fuera de `skuToMlItem`, así una venta de TN escribe la opción normal) y `upHasFullOption`
-  marca el User Product. Las dos opciones con el mismo `upId` no son "SKU repetido" (`countMlBySku`); la
-  segunda que ML todavía no marcó va como `sameUpOption`, sin pedir vínculo.
-- **Ventas**: una venta de la opción Full se clasifica por el ENVÍO (`isFullOptionSale`,
-  `orderShipmentLogistic`, memo por envío): `fulfillment` no toca TN, envío propio sí (antes de que ML
-  reciba la mercadería vende del mismo stock). Igual en el espejo de cancelación y en devoluciones.
-- **"Todavía sincroniza"** (2026-12-09): hasta que ML recibe la mercadería la opción Full vende con envío
-  propio del stock compartido y sus ventas descuentan TN (`isFullOptionSale`), pero Publicaciones decía
-  "Full · no sincroniza". `applySharedUpLocations` marca `fullActive` en las filas del User Product
-  recién cuando aparece `meli_facility` (y lo saca si no está); `isPendingFullOptionRow` (sin
-  `fullActive` ni logística `fulfillment`) da `fullPending` en la fila y la publicación del grupo, y la
-  UI dice "Full · todavía sincroniza".
-- **Stock con Full activo**: el User Product tiene ubicaciones `meli_facility` (Full, no editable) y
-  `selling_address` (lo propio). `applySharedUpLocations` (crawl y refresh) pone en la fila normal lo
-  propio y en la Full lo de ML; la Cola ML (`readOwnUpStock`/`writeOwnUpStock`) y el espejo
-  (`ownStockOfUpItem`) leen/escriben `selling_address` con `x-version` (reintento ante 409). Solo para User
-  Products con opción Full (el recurso de stock tiene tope de 100 RPM), salvo con el índice vacío (backend
-  recién reiniciado, antes del primer análisis): ahí se le pregunta a ML, para no escribir con `PUT /items`
-  el stock que suma Full + lo propio.
-- **Reintentar el asistente** adopta una opción de venta ya creada solo si sigue viva (no `closed`) y no es
-  de Full: las copias de Aura cerradas siguen en el mismo User Product. Si ML no lista las opciones, el paso
-  falla en vez de crear otra a ciegas. El precio Full se registra con `<SKU>-FULL` (pestaña Publi Full).
-- **En Productos** el par muestra el chip del envío (a mandar / mandaste / Full N) y debajo el detalle de
-  cada opción: "Venta Full" (precio de hoy, el precio Full pendiente, stock) y "Venta normal" (precio, stock
-  compartido o propio). Sale de `plans` de `GET /api/hub-products/full-reserves` (`plansForGroup` suma
-  `fullItemPrice`/`normalPrice`).
-- **Envío** (`services/mlFullPlans.js`, tarjeta `zc-full-plans` en Publicaciones): "Mandé unidades a Full"
-  es en dos pasos, vista previa (`/full-plans/sent/preview`: ML y TN antes → después) y confirmación (409 si
-  el stock de ML cambió entre medio). Nunca se descuenta solo. Un plan en 0 no se registra (sigue
-  pendiente para el próximo retiro). Con la resta de ML encolada el plan queda `sent` aunque TN falle
-  (repetirlo restaría dos veces en ML): la respuesta trae `tn.ok = false` con el número a poner a mano. `checkFullActivations` (cada 10 min,
-  `index.js`) mira el stock del User Product: con `meli_facility` un plan `sent` pasa a `active` y queda
-  `needsConfirm` para que la usuaria revise su stock propio (no sabemos si ML además descuenta lo recibido),
-  y uno `planned` queda avisando que falta registrar el envío.
-- **Cancelar un envío finaliza la opción de venta** (2026-12-08, `cancelFullPlanWithOption` en
-  `mlFullPlans.js`): con el envío `planned`, cierra en ML el `normalItemId` del plan (solo si es otro
-  ítem del mismo User Product y sin logística Full; con uno `sent` no cierra nada: la mercadería puede
-  estar yendo a Full y la opción propia vende el resto) y recién ahí cancela el plan; si ML no la cierra, 502 y no se cancela
-  nada. La original queda sola, como antes. Además el plan cancelado sigue diciendo cuál opción es la
-  Full (`fullPlanItemIds` incluye los cancelados): si la opción sigue viva, las dos opciones no quedan
-  como "SKU repetido" (el producto desaparecía de Productos).
-- **Clásica con variantes que no van a Full** (2026-12-08): quedan en la original con el SKU de siempre
-  y stock 0, igual que su copia. `markFullLeftovers` (`lib/mlFull.js`, en `storeSnapshot`) las marca
-  `fullLeftover` (cuentan como fila Full: ni par de TN, ni duplicado, ni reserva, ni precio Full) solo
-  si el SKU está en otra publicación de ML.
-- **Publicaciones cerradas** (`status: 'closed'`, "Finalizada") se sacan de la foto en `storeSnapshot`: no
-  venden, así que no son par, ni Full, ni duplicado (las copias de Aura cerradas seguían como "Full · no
-  sincroniza"). Una **inactiva** (`inactive`) sale solo si su SKU ya lo vende otra publicación (la
-  clásica vieja después de migrarla, 2026-12-08; `dropGoneMlRows`): ML también deja inactiva una por
-  moderación y la reactiva, y esa tiene que seguir recibiendo los descuentos de las ventas de TN.
-- La doc de ML se contradice sobre si escribir `selling_address` pide Flex ("Stock distribuido" dice que
-  cubre xd_drop_off; "Convivencia Full/Flex" pide Flex): ante un 400 la Cola ML prueba el `PUT /items` de
-  siempre sobre la opción normal. Una cuenta multi-origen (`seller_warehouse`) falla con un mensaje claro.
-- Sin verificar contra ML real: qué camino de escritura acepta ML para esta cuenta, qué
-  devuelve `available_quantity` de cada ítem con Full activo y si ML descuenta lo recibido. Mirar los logs
-  `[Full]` y la tarjeta después del primer retiro.
-
-**Precio de la publi Full (2026-12-01).** Full cobra lo mismo que una publi normal (comisión, cargo
-fijo, envío gratis desde el umbral) más depósito y colecta, por unidad. `lib/pricing.js`:
-`computeFullExtra` (almacenamiento por tamaño × la MITAD de los días que tarda en venderse el envío
-—una unidad promedio—, recargo de stock antiguo desde los 120 días, colecta ÷ unidades por retiro; 0
-si la lleva ella) y `computeFullMlPrice` (el extra entra al numerador como los impuestos);
-`compareFullPrice` arma hoy / Full con la ganancia configurada / Full ganando lo mismo que hoy / Full
-con el precio de hoy, y avisa los saltos de cargo fijo y de envío gratis. Los montos son del centro de
-ayuda de ML (no hay API que los dé) y se editan en **Precios → Ajustes → Envíos Full**
-(`pricing_settings.full_settings`, JSONB, `buildFullSettings`).
-- Asistente "Pasar a Full": paso **Precio Full** (`POST /api/hub-products/:key/full-quote`,
-  `quoteFull`): unidades a mandar (default la reserva) y tamaño por variante; los días salen de las
-  ventas de 30 días de esa publicación. Sugiere el MAYOR entre la ganancia configurada y ganar lo mismo
-  que hoy (la publi Full no arranca dejando menos). El precio va en el job como unidad `price:<itemId>`
-  (último paso, `price_ml` por la Cola ML); en una clásica es uno para todo el ítem.
-- Precios: cada fila con publi Full (`buildFullBySku`) muestra "Full $X" debajo de ML
-  (`fullPreview`: mismo valor final + extra con el tamaño y los días por default de Ajustes) y cuenta
-  como pendiente; "Aplicar a ML y TN" también le pone ese precio (fila `<sku>-FULL` en Aplicaciones).
-- Sin verificar: comisión y cargo fijo de ML con logística Full (se asumen iguales a los de Ajustes;
-  `GET /sites/MLA/listing_prices?...&logistic_type=fulfillment&billable_weight=` lo confirmaría).
-
-**Período de preparación (2026-12-01).** Una publi `-FULL` SIN la marca de ML (`row.full`) está "en
-preparación": vende con drop_off y su stock es una RESERVA propia, aparte del compartido entre la copia
-y TN. `fullReserves(group)` (`mlFullSetup.js`) las arma y vienen en `GET /api/hub-products/:key`
-(`fullReserves`); en Publicaciones → producto, la tarjeta `zc-full-reserves` las muestra.
-- **Repartir stock** (2026-12-06, `zc-full-split-dialog` en `shared/components/full-split-dialog/`,
-  `POST /:key/full/split {variants:[{sku, full, shared}]}`, valores absolutos, `planFullSplit`): cuánto
-  vende la publi Full y cuánto la copia + TN (quedan iguales, también si estaban desparejas). Dos modos:
-  **Repartir lo que hay** (el total no cambia) y **Cargar a mano** (los dos libres). Se abre desde la
-  tarjeta de la reserva en Publicaciones y desde Productos: chip **Full N** en la tarjeta, la fila y la
-  hoja del celu (`GET /api/hub-products/full-reserves`, todas las reservas con el `key` de su producto).
-  Reemplazó en la UI a **Pasar unidades** (`POST /:key/full/move`, sigue en el backend).
-  Al guardar, Productos muestra lo repartido (chip Full y los dos canales) hasta que el catálogo lo
-  confirma (`fullExpected`, se relee cada 3 s, máx. 90 s): TN cambia al toque y ML va por la Cola, y
-  se veía "Stock distinto" un momento con el chip Full viejo (2026-12-07). De paso, `stock_ml_set`
-  parchea la foto y escribe el historial ANTES de marcarse `done`: el front relee apenas la tarea
-  sale de la cola y, si no, leía el valor viejo y no volvía a mirar.
-- **La marca de ML no esconde la reserva** (incidente 2026-12-06): ML pone `inventory_id` apenas se
-  arma el envío a Full, días antes del retiro, y la reserva desaparecía (no se podía mandar menos).
-  Ahora `fullReserves` lista toda publi `-FULL` con `mlMarked` y las escrituras de la reserva viajan con
-  `contextJson.fullReserve`: `stock_ml_set` las intenta aunque la foto diga `full` y decide ML (si ya
-  tiene la mercadería, rechaza y la tarea falla con un mensaje claro). Cualquier otra escritura sobre
-  una `-FULL` marcada se sigue frenando. Cambiar la reserva NO cambia las unidades del envío armado en ML.
-- **Mandé unidades a Full** (`POST /:key/full/sent {variants:[{sku, units}]}`, día del retiro): la
-  reserva queda en 0 (no vende hasta que ML active Full con su depósito) y la diferencia con lo mandado
-  vuelve a (o sale de) la copia + TN. La activación no se marca y desde la foto no se distingue
-  "envío armado" de "ya en el depósito de ML" (las dos tienen `inventory_id`).
-- Escrituras: ML por `stock_ml_set` (con el SKU de cada publi en el historial), TN con
-  `setTnStockManual`; valores absolutos calculados desde la foto.
-- **Alertas / Pedidos / packs:** `buildStockBySku` suma la reserva en `entry.reserve` y
-  `effectiveStock` = min(ML, TN) + reserva. Lo que ya está en el depósito de ML no suma.
-- **Para despachar:** las líneas con SKU `-FULL` traen `full: true` y muestran el chip "publi Full · en
-  preparación" (después del retiro no aparecen: su envío es fulfillment).
-- **Historial del producto** (`product-history-dialog`): pestaña **Publi Full** con el stock y el
-  precio de `<SKU>-FULL` (pide los dos historiales de ese SKU; la pestaña aparece solo si hay
-  movimientos), sin el chip de desincronizado.
-
-Falta (después del retiro): stock del depósito de ML (`GET /inventories/{id}/stock/fulfillment` +
-webhook `fbm_stock_operations`) en Publicaciones y Productos, y Ventas sumando la publi Full al SKU base.
+- **Única señal**: `shipping.logistic_type === 'fulfillment'` (`mlItemInFull` en `lib/mlFull.js`; en la
+  foto, `fulfillment: true`). Ni el sufijo `-FULL` del SKU ni `inventory_id` cuentan (ML pone ese id
+  aunque la mercadería nunca haya salido). Cuando ML la saca de Full vuelve a sincronizar sola.
+- **Se muestra**: chip **Full N** (unidades en el depósito de ML) en Productos (`pair.full`) y en
+  Publicaciones (`hasFull`/`fullStock`, `pub.full`, `row.full`). Un par en Full nunca es "Stock distinto",
+  su stock total es el de TN y desde Productos se guarda solo TN. Los precios se editan como siempre.
+- **Guardas mínimas** (sin ellas el stock se rompe): una venta despachada por Full no descuenta TN
+  (`isFullSale`, decide el envío de la orden) ni la cancelación/devolución lo restaura; una venta de TN no
+  encola stock para una publicación en Full (`skipFullStock`); la Cola ML se niega a escribirle stock
+  (`FULL_STOCK_ERROR`).
+- **Dos opciones de venta del mismo User Product** (las creó el asistente viejo) comparten SKU y stock:
+  no son "SKU repetido" (`collapseUpOptions`; `sameUpOption` en Publicaciones).
+- Un SKU que termina en `-FULL` se empareja con su SKU base en TN mientras esté en Full (`mlRowSku`). Al
+  salir de Full hay que sacarle el sufijo (Vincular).
+- En la base quedaron sin uso `ml_full_plans` y `pricing_settings.full_settings`.
 
 ### Roles de usuario: `admin` y `lectura`
 

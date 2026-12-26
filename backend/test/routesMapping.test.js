@@ -28,7 +28,6 @@ before(async () => {
   });
   mock.module('../src/services/syncService.js', {
     exports: {
-      isFullOptionSale: async () => null,
       persistSkuToChannels: async () => {
         if (syncServiceState.persistError) throw syncServiceState.persistError;
         return syncServiceState.persistResult;

@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { MlRow, TnRow } from '../../../../core/services/conflicts.service';
+import { ProductPair } from '../../../../core/services/conflicts.service';
 import { SessionService } from '../../../../core/services/session.service';
 import { CurrencyInputDirective } from '../../../../directives/currency-input.directive';
 import { BottomSheetComponent } from '../../../../shared/components/bottom-sheet/bottom-sheet.component';
@@ -9,7 +9,6 @@ import { ProductThumbComponent } from '../../../../shared/components/product-thu
 import { CanWriteDirective } from '../../../../shared/directives/can-write.directive';
 import { PairPrices } from '../pair-card/pair-card.component';
 import { pairTitle, pairVariant } from '../pair-row/pair-row.component';
-import { FullPlanInfo } from '../../../../core/services/hub-products.service';
 
 /**
  * Hoja de un producto en el celular (opción A de docs/prototype/productos-mobile.html): stock de cada
@@ -31,44 +30,27 @@ import { FullPlanInfo } from '../../../../core/services/hub-products.service';
 
       <div class="ps-stats">
         <div class="ps-stat"><small><span class="stock-dot ml"></span>Mercado Libre</small><b>{{ stockML() }}</b> <span>u.</span></div>
-        <div class="ps-stat"><small><span class="stock-dot tn"></span>Tienda Nube</small><b [class.warn]="stockML() !== stockTN()">{{ stockTN() }}</b> <span>u.</span></div>
+        <div class="ps-stat"><small><span class="stock-dot tn"></span>Tienda Nube</small><b [class.warn]="!pair().full && stockML() !== stockTN()">{{ stockTN() }}</b> <span>u.</span></div>
       </div>
       @if (depositoStock() > 0) {
         <p class="ps-note"><i class="ti ti-building-warehouse" aria-hidden="true"></i> {{ depositoStock() }} u. en el depósito Marañón</p>
       }
-      @if (fullPlan(); as fp) {
-        <div class="ps-full">
-          <div class="ps-full-head">
-            <span><i class="ti ti-truck" aria-hidden="true"></i> {{ fp.label }}</span>
-            <button type="button" class="zc-btn small" (click)="editFullPlan.emit()">
-              @if (fp.editable && !session.isReadOnly()) { Cambiar envío } @else { Ver envío }
-            </button>
-          </div>
-          @for (o of fp.options; track o.kind) {
-            <div class="ps-full-opt" [class.is-full]="o.kind === 'full'">
-              <span>{{ o.label }}</span>
-              @if (o.price) { <b>{{ o.price }}</b> }
-              <small>{{ o.nextPrice ? '→ ' + o.nextPrice + ' al activarse Full · ' : '' }}{{ o.note }}</small>
-            </div>
-          }
-        </div>
-      }
-      @if (fullStock() != null) {
-        <p class="ps-note"><i class="ti ti-truck" aria-hidden="true"></i> Publi Full: {{ fullStock() }} u. propias (no sincroniza)</p>
+      @if (pair().full) {
+        <p class="ps-note"><i class="ti ti-truck" aria-hidden="true"></i> En Envíos Full: el stock de ML es el de su depósito y no se sincroniza con TN.</p>
       }
       @if (stockQueued()) {
         <p class="ps-note"><i class="ti ti-clock" aria-hidden="true"></i> Hay un cambio de stock en la cola de ML: todavía no se aplicó.</p>
       }
 
       <ng-container *zcCanWrite>
-        <div class="ps-lbl">Dejar los dos en</div>
+        <div class="ps-lbl">{{ pair().full ? 'Stock de Tienda Nube' : 'Dejar los dos en' }}</div>
         <div class="ps-step">
           <button type="button" (click)="bump(-1)" [disabled]="target() <= 0" aria-label="Uno menos"><i class="ti ti-minus" aria-hidden="true"></i></button>
-          <input type="number" min="0" step="1" inputmode="numeric" [ngModel]="target()" (ngModelChange)="setTarget($event)" aria-label="Nuevo stock para los dos canales" />
+          <input type="number" min="0" step="1" inputmode="numeric" [ngModel]="target()" (ngModelChange)="setTarget($event)" [attr.aria-label]="pair().full ? 'Nuevo stock de Tienda Nube' : 'Nuevo stock para los dos canales'" />
           <button type="button" (click)="bump(1)" aria-label="Uno más"><i class="ti ti-plus" aria-hidden="true"></i></button>
         </div>
         <button type="button" class="ps-btn primary" (click)="doSync()" [disabled]="pending()">
-          <i class="ti ti-refresh" aria-hidden="true"></i> {{ pending() ? 'Actualizando…' : 'Sincronizar stock' }}
+          <i class="ti ti-refresh" aria-hidden="true"></i> {{ pending() ? 'Actualizando…' : pair().full ? 'Guardar en TN' : 'Sincronizar stock' }}
         </button>
       </ng-container>
 
@@ -92,11 +74,6 @@ import { FullPlanInfo } from '../../../../core/services/hub-products.service';
             <i class="ti ti-bell" [class.on]="hasAlert()" aria-hidden="true"></i> {{ hasAlert() ? 'Alerta de stock configurada' : 'Configurar alerta de stock' }}<i class="ti ti-chevron-right ps-chev" aria-hidden="true"></i>
           </a>
         }
-        @if (fullStock() != null) {
-          <button type="button" (click)="editFull.emit()" [disabled]="session.isReadOnly()">
-            <i class="ti ti-truck" aria-hidden="true"></i> Repartir stock con Full<i class="ti ti-chevron-right ps-chev" aria-hidden="true"></i>
-          </button>
-        }
         <button type="button" (click)="editSupplier.emit()" [disabled]="session.isReadOnly()">
           <i class="ti ti-building-store" aria-hidden="true"></i> Proveedor · {{ supplierLabel() || 'sin proveedor' }}<i class="ti ti-chevron-right ps-chev" aria-hidden="true"></i>
         </button>
@@ -107,7 +84,7 @@ import { FullPlanInfo } from '../../../../core/services/hub-products.service';
 export class PairSheetComponent implements OnInit {
   readonly session = inject(SessionService);
 
-  readonly pair = input.required<{ ml: MlRow; tn: TnRow; sku?: string }>();
+  readonly pair = input.required<ProductPair>();
   readonly prices = input.required<PairPrices>();
   readonly stockML = input.required<number>();
   readonly stockTN = input.required<number>();
@@ -115,20 +92,14 @@ export class PairSheetComponent implements OnInit {
   readonly stockQueued = input(false);
   readonly packName = input<string | null>(null);
   readonly depositoStock = input(0);
-  /** Stock propio de la publi Full del SKU (`null` = sin publi Full con reserva). */
-  readonly fullStock = input<number | null>(null);
-  /** Envío a Full por opción de venta: texto corto y explicación. */
-  readonly fullPlan = input<FullPlanInfo | null>(null);
   readonly supplierLabel = input<string | null>(null);
   readonly hasAlert = input(false);
 
   readonly closed = output<void>();
-  readonly editFullPlan = output<void>();
   readonly syncStock = output<void>();
   readonly updatePrices = output<void>();
   readonly showHistory = output<void>();
   readonly editSupplier = output<void>();
-  readonly editFull = output<void>();
 
   readonly title = computed(() => pairTitle(this.pair()));
   readonly sku = computed(() => this.pair().sku || this.pair().ml.sku || this.pair().tn.sku || '');
@@ -138,11 +109,11 @@ export class PairSheetComponent implements OnInit {
       .join(' · '),
   );
 
-  /** Número al que se dejan los dos canales; arranca en el del ML (si difieren, el de TN suele ser el viejo). */
+  /** Número al que se dejan los dos canales; arranca en el de ML (si difieren, el de TN suele ser el viejo). En Full, el de TN. */
   readonly target = signal(0);
 
   ngOnInit(): void {
-    this.target.set(Math.max(0, this.stockML()));
+    this.target.set(Math.max(0, this.pair().full ? this.stockTN() : this.stockML()));
   }
 
   bump(delta: number): void {

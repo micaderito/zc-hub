@@ -229,6 +229,11 @@ export class SyncService {
   }
 
   /** Reintentar manualmente una tarea fallida. */
+  /** Borra una tarea de la cola (no toca nada en ML/TN). 409 si está corriendo o ya terminó. */
+  deleteTask(id: number) {
+    return this.http.delete<{ ok: boolean }>(`${this.api.baseUrl}/sync/pending-tasks/${id}`);
+  }
+
   retryTask(id: number) {
     return this.http.post<{ ok: boolean }>(`${this.api.baseUrl}/sync/pending-tasks/${id}/retry`, {});
   }

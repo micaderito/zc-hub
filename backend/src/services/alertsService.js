@@ -21,17 +21,12 @@ import {
   getDepositoStockBySku,
 } from '../db.js';
 import { buildSkuPackIndex } from '../lib/packIndex.js';
-import { isFullRow, fullBaseSku } from '../lib/mlFull.js';
+import { isFullRow } from '../lib/mlFull.js';
 import { getApiIssues } from '../lib/apiHealth.js';
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
-/**
- * Map<sku, {ml, tn, reserve?}> con el stock mínimo por canal, recorriendo las filas crudas del snapshot.
- * `reserve`: unidades reservadas en la publi Full mientras se prepara el envío (SKU `-FULL` que ML
- * todavía no tiene en Full). Son stock propio en casa, aparte del compartido entre la copia y TN, así
- * que suman al stock efectivo. Una publi que ML ya tiene en Full no suma: ese stock está en su depósito.
- */
+/** Map<sku, {ml, tn}> con el stock mínimo por canal, recorriendo las filas crudas del snapshot. */
 export function buildStockBySku(snapshotData) {
   const map = new Map();
   const upd = (sku, channel, stock) => {
@@ -42,16 +37,8 @@ export function buildStockBySku(snapshotData) {
     entry[channel] = entry[channel] == null ? val : Math.min(entry[channel], val);
     map.set(sku, entry);
   };
-  // Las publis Full tienen su propio stock: no son stock propio del SKU (ver lib/mlFull.js).
-  for (const r of snapshotData?.mlRows || []) {
-    if (!isFullRow(r)) { upd(r.sku, 'ml', r.stock); continue; }
-    // Lo que ya está en el depósito de ML (con su marca, o la opción de venta Full) no suma.
-    if (r.full === true || r.fullOption || r.fullLeftover || !r.sku) continue;
-    const base = fullBaseSku(r.sku);
-    const entry = map.get(base) || { ml: null, tn: null };
-    entry.reserve = (entry.reserve || 0) + (Number(r.stock) || 0);
-    map.set(base, entry);
-  }
+  // El stock de una publicación en Full está en el depósito de ML: no es stock propio (lib/mlFull.js).
+  for (const r of snapshotData?.mlRows || []) if (!isFullRow(r)) upd(r.sku, 'ml', r.stock);
   for (const r of snapshotData?.tnRows || []) upd(r.sku, 'tn', r.stock);
   return map;
 }
@@ -67,18 +54,14 @@ export function buildThumbBySku(snapshotData) {
   return map;
 }
 
-/**
- * min(ML, TN) + la reserva de la publi Full en preparación; si falta uno de los dos canales, vale el
- * otro; `null` si el SKU no está en ninguno.
- */
+/** min(ML, TN); si falta uno de los dos, vale el otro; `null` si el SKU no está en ninguno. */
 export function effectiveStock(entry) {
   if (!entry) return null;
   const { ml, tn } = entry;
-  const reserve = Number(entry.reserve) || 0;
-  if (ml == null && tn == null) return entry.reserve != null ? reserve : null;
-  if (ml == null) return tn + reserve;
-  if (tn == null) return ml + reserve;
-  return Math.min(ml, tn) + reserve;
+  if (ml == null && tn == null) return null;
+  if (ml == null) return tn;
+  if (tn == null) return ml;
+  return Math.min(ml, tn);
 }
 
 /** Unidades que faltan para llegar al umbral de un SKU (nunca menos de 1). */

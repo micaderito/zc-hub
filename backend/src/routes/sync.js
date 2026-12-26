@@ -1,10 +1,10 @@
 import { Router } from 'express';
-import { syncPricesForSku, approvePendingReturn, revertSyncAudit, isFullOptionSale } from '../services/syncService.js';
-import { getResolvedSkus, getSkuByMlItem, getMlToken, tokens, isFullMlItem } from '../store.js';
+import { syncPricesForSku, approvePendingReturn, revertSyncAudit, isFullSale } from '../services/syncService.js';
+import { getResolvedSkus, getSkuByMlItem, getMlToken, tokens } from '../store.js';
 import * as ml from '../lib/mercadolibre.js';
 import * as tn from '../lib/tiendanube.js';
 import { mlLimiterStats } from '../lib/mlLimiter.js';
-import { getSyncEnabled, setSyncEnabled, getAuditLog, getStockHistoryBySku, getAuditRowById, setAuditReverted, hasDatabase, getPendingReturns, insertPendingReturn, hasPendingReturnForClaimItem, hasPendingReturnForOrderItem, setReturnDismissed, releaseOrderProcessingClaim, getPendingMlTasks, getActiveMlTasks, retryMlTask, waitForMlTask } from '../db.js';
+import { getSyncEnabled, setSyncEnabled, getAuditLog, getStockHistoryBySku, getAuditRowById, setAuditReverted, hasDatabase, getPendingReturns, insertPendingReturn, hasPendingReturnForClaimItem, hasPendingReturnForOrderItem, setReturnDismissed, releaseOrderProcessingClaim, getPendingMlTasks, getActiveMlTasks, retryMlTask, deleteMlTask, waitForMlTask } from '../db.js';
 import { onMercadoLibreOrderPaid, onTiendaNubeOrderPaid } from '../services/syncService.js';
 
 export const syncRoutes = Router();
@@ -317,10 +317,8 @@ export async function insertPendingReturnsForOrder(accessToken, order, opts = {}
     }
 
     const sku = await resolveSkuForOrderItem(accessToken, itemId, variationId);
-    // Una devolución de una publi Full vuelve al depósito de ML: no hay stock propio que restaurar.
-    // La opción de venta Full también vende con envío propio: decide el envío de la orden.
-    const optionFull = await isFullOptionSale(order, oi, { token: accessToken });
-    if (optionFull === true || (optionFull === null && isFullMlItem(itemId, variationId, sku))) {
+    // Lo que despachó Full vuelve al depósito de ML: no hay stock propio que restaurar.
+    if (await isFullSale(order, oi, { token: accessToken })) {
       skipped++;
       continue;
     }
@@ -613,6 +611,20 @@ syncRoutes.post('/pending-tasks/:id/retry', async (req, res) => {
   try {
     const ok = await retryMlTask(taskId);
     if (!ok) return res.status(404).json({ error: 'Tarea no encontrada o no está en estado failed' });
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/** Borrar una tarea de la cola (fallada, pendiente o trabada). Una que está corriendo da 409. */
+syncRoutes.delete('/pending-tasks/:id', async (req, res) => {
+  const taskId = Number(req.params.id);
+  if (!taskId) return res.status(400).json({ error: 'id inválido' });
+  if (!hasDatabase()) return res.status(503).json({ error: 'Base de datos no configurada' });
+  try {
+    const ok = await deleteMlTask(taskId);
+    if (!ok) return res.status(409).json({ error: 'La tarea ya terminó o se está ejecutando ahora. Actualizá la lista.' });
     res.json({ ok: true });
   } catch (e) {
     res.status(500).json({ error: e.message });
