@@ -449,7 +449,7 @@ export async function importHubProduct(groupKey) {
   if (group.ml.some((p) => !p.full)) {
     const token = await getMlToken();
     if (!token) throw Object.assign(new Error('Mercado Libre no está conectado.'), { status: 409 });
-    // La publi Full del producto no se edita desde acá: tiene su propio stock y se maneja aparte.
+    // Una publicación en Full no se edita desde acá: su stock es el del depósito de ML.
     for (const pub of group.ml.filter((p) => !p.full)) {
       const { item, status } = await ml.getItemOrStatus(token, pub.itemId);
       if (!item) {
@@ -489,6 +489,20 @@ export async function importHubProduct(groupKey) {
       // Un producto de TN que también trae variantes de OTRA publicación de ML (ver buildHubProducts)
       // se edita solo con las variantes de este producto del hub: las otras no se muestran ni se tocan.
       if (pub.shared && Array.isArray(product.variants)) product = ownVariantsOf(product, pub.variantIds);
+      // Con otra publicación de ML editable en el grupo, una variante cuyo par está en Full queda
+      // afuera: sin su ML en el formulario, se mostraría como si faltara crearla ahí.
+      const inFull = group.ml.some((p) => !p.full)
+        ? new Set(group.rows.filter((r) => r.full && r.tn).map((r) => String(r.tn.variantId)))
+        : new Set();
+      if (inFull.size && Array.isArray(product.variants)) {
+        const keep = product.variants.filter((v) => !inFull.has(String(v.id))).map((v) => v.id);
+        if (!keep.length) continue;
+        if (keep.length < product.variants.length) {
+          const before = product.otherVariants || 0;
+          product = ownVariantsOf(product, keep);
+          product.otherVariants += before;
+        }
+      }
       tnProducts.push(product);
     }
   }

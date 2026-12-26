@@ -687,11 +687,12 @@ test('claimNextMlTask: una tarea pending no suma intento al reclamarse', async (
   assert.equal(task.attempts, 0);
 });
 
-test('touchMlTaskLock: refresca locked_at solo si la tarea sigue en processing', async () => {
+test('touchMlTaskLock: refresca locked_at solo si la tarea sigue tomada', async () => {
   let sqlSeen = '';
   state.responder = (sql, params) => { sqlSeen = sql; return { rows: [], rowCount: params[0] === 1 ? 1 : 0 }; };
   assert.equal(await db.touchMlTaskLock(1), true);
-  assert.ok(sqlSeen.includes("status = 'processing'"));
+  assert.ok(sqlSeen.includes("status IN ('processing', 'pending')"));
+  assert.ok(sqlSeen.includes('locked_at IS NOT NULL'), 'una pendiente común no se toca');
   assert.equal(await db.touchMlTaskLock(2), false);
 });
 
@@ -714,8 +715,8 @@ test('claimNextMlTask: si falla la query hace ROLLBACK y devuelve null', async (
 
 test('updateMlTaskStatus: status "done" no calcula backoff', async () => {
   const calls = [];
-  state.responder = (sql, params) => { calls.push({ sql, params }); return { rows: [] }; };
-  const ok = await db.updateMlTaskStatus(1, 'done');
+  state.responder = (sql, params) => { calls.push({ sql, params }); return { rows: [{ status: 'done' }] }; };
+  const ok = await db.updateMlTaskStatus(1, 'done', null, 'tok');
   assert.equal(ok, true);
   assert.ok(!calls.some((c) => c.sql.includes('SELECT attempts')));
 });
@@ -723,9 +724,9 @@ test('updateMlTaskStatus: status "done" no calcula backoff', async () => {
 test('updateMlTaskStatus: status "failed" calcula backoff exponencial leyendo attempts', async () => {
   state.responder = (sql) => {
     if (sql.includes('SELECT attempts')) return { rows: [{ attempts: 2 }] };
-    return { rows: [] };
+    return { rows: [{ status: 'failed' }] };
   };
-  const ok = await db.updateMlTaskStatus(1, 'failed', 'ML rechazó');
+  const ok = await db.updateMlTaskStatus(1, 'failed', 'ML rechazó', 'tok');
   assert.equal(ok, true);
 });
 
@@ -789,6 +790,17 @@ test('retryMlTask: false si no había fila failed con ese id', async () => {
 test('retryMlTask: error de query → false', async () => {
   state.responder = () => { throw new Error('boom'); };
   assert.equal(await db.retryMlTask(1), false);
+});
+
+test('deleteMlTask: borra falladas, pendientes y trabadas (nunca una viva) y cierra su fila de "Aplicar"', async () => {
+  let sqlSeen = '';
+  state.responder = (sql) => { sqlSeen = sql; return { rows: [{ id: 990 }], rowCount: 1 }; };
+  assert.equal(await db.deleteMlTask(990), true);
+  assert.ok(sqlSeen.includes("status IN ('failed', 'pending') AND locked_at IS NULL"));
+  assert.ok(sqlSeen.includes('locked_at <'), 'una processing solo con el lock vencido');
+  assert.ok(sqlSeen.includes('UPDATE price_apply_items'));
+  state.responder = () => ({ rows: [], rowCount: 0 });
+  assert.equal(await db.deleteMlTask(990), false);
 });
 
 test('getMlTaskStatus: devuelve la fila o null', async () => {
@@ -1202,4 +1214,14 @@ test('recomputeDraftStatus: ambos con error → error', async () => {
     return { rowCount: 1 };
   };
   assert.equal(await db.recomputeDraftStatus('d1'), 'error');
+});
+
+test('getMlTaskStatus: una tarea borrada de la cola se informa como fallida, no como inexistente', async () => {
+  state.responder = () => ({ rows: [{ id: 4321 }], rowCount: 1 });
+  await db.deleteMlTask(4321);
+  state.responder = () => ({ rows: [] });
+  const s = await db.getMlTaskStatus(4321);
+  assert.equal(s.status, 'failed');
+  assert.equal(s.attempts, 5);
+  assert.match(s.lastError, /borró/);
 });

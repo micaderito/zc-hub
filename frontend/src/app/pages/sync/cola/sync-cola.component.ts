@@ -3,9 +3,9 @@ import { PendingMlTask, SyncService } from '../../../core/services/sync.service'
 import { SessionService } from '../../../core/services/session.service';
 import { PaginationComponent } from '../../../shared/components/pagination/pagination.component';
 import { SyncStore } from '../sync.store';
-import { canRetryTask, errorMessage, formatDate, taskChangeLabel, taskKindLabel, taskStatusLabel } from '../sync.utils';
+import { canDeleteTask, canRetryTask, errorMessage, formatDate, taskChangeLabel, taskKindLabel, taskStatusLabel } from '../sync.utils';
 
-/** Pestaña Cola ML: las escrituras a ML encoladas (`ml_pending_tasks`) hasta que terminan, con reintento a mano. */
+/** Pestaña Cola ML: las escrituras a ML encoladas (`ml_pending_tasks`) hasta que terminan, con reintento y borrado a mano. */
 @Component({
   selector: 'zc-sync-cola',
   standalone: true,
@@ -21,6 +21,9 @@ export class SyncColaComponent {
   private readonly sync = inject(SyncService);
 
   readonly retryingTaskId = signal<number | null>(null);
+  readonly deletingTaskId = signal<number | null>(null);
+  /** Tarea que está pidiendo confirmar el borrado. */
+  readonly confirmDeleteId = signal<number | null>(null);
   readonly pendingTasksError = signal<string | null>(null);
 
   readonly formatDate = formatDate;
@@ -40,6 +43,7 @@ export class SyncColaComponent {
   }
 
   readonly canRetryTask = canRetryTask;
+  readonly canDeleteTask = canDeleteTask;
   readonly taskKindLabel = taskKindLabel;
   readonly taskStatusLabel = taskStatusLabel;
   readonly taskChangeLabel = taskChangeLabel;
@@ -56,6 +60,26 @@ export class SyncColaComponent {
       error: (e) => {
         this.retryingTaskId.set(null);
         this.pendingTasksError.set(errorMessage(e, 'No se pudo reintentar la tarea.'));
+      }
+    });
+  }
+
+  /** Saca la tarea de la cola sin aplicarla. No cambia nada en ML ni en TN. */
+  deleteTask(task: PendingMlTask): void {
+    if (!this.canDeleteTask(task)) return;
+    this.pendingTasksError.set(null);
+    this.deletingTaskId.set(task.id);
+    this.sync.deleteTask(task.id).subscribe({
+      next: () => {
+        this.deletingTaskId.set(null);
+        this.confirmDeleteId.set(null);
+        this.store.invalidateTasks();
+      },
+      error: (e) => {
+        this.deletingTaskId.set(null);
+        this.confirmDeleteId.set(null);
+        this.pendingTasksError.set(errorMessage(e, 'No se pudo borrar la tarea.'));
+        this.store.invalidateTasks();
       }
     });
   }

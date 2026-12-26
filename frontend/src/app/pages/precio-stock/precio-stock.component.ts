@@ -7,8 +7,7 @@ import { timer, Subject, firstValueFrom } from 'rxjs';
 import {
   ConflictsService,
   ConflictAnalysis,
-  MlRow,
-  TnRow,
+  ProductPair,
   getPairId,
   mlLabel,
   getMlTaskKey,
@@ -30,10 +29,6 @@ import { ProductHistoryDialogComponent } from './components/product-history-dial
 import { PacksTabComponent } from './components/packs-tab/packs-tab.component';
 import { PacksService } from '../../core/services/packs.service';
 import { DepositoService } from '../../core/services/deposito.service';
-import { FullPlanInfo, FullSaleOption, HubFullReserve, HubProductsService } from '../../core/services/hub-products.service';
-import { FullPlansComponent } from '../publicaciones/productos/full-plans.component';
-import { BottomSheetComponent } from '../../shared/components/bottom-sheet/bottom-sheet.component';
-import { FullSplitDialogComponent } from '../../shared/components/full-split-dialog/full-split-dialog.component';
 import { AlertsService, ALERTS_RULES_QUERY_KEY } from '../../core/services/alerts.service';
 import { ThresholdSheetComponent, ThresholdTarget } from '../alertas/threshold-sheet/threshold-sheet.component';
 import { PRODUCT_SUPPLIERS_QUERY_KEY, PricingService, SkuSupplierInfo } from '../../core/services/pricing.service';
@@ -42,11 +37,12 @@ import { ProductSupplierDialogComponent, supplierChipLabel } from '../../shared/
 
 const PAGE_SIZE = 25;
 const ANALYSIS_BASE_KEY = ['conflicts', 'analysis'] as const;
-const FULL_RESERVES_QUERY_KEY = ['hub-products', 'full-reserves'];
-/** Cuánto se muestra el reparto recién guardado si el catálogo todavía no lo confirma. */
-const FULL_EXPECTED_MS = 90_000;
 
-type FullReserveWithKey = HubFullReserve & { key: string; productName: string };
+/** Con qué número arranca el input de stock: el menor de los dos canales; en Full, el de TN. */
+function startingStock(pair: ProductPair): number {
+  const tn = pair.tn.stock ?? 0;
+  return pair.full ? tn : Math.min(pair.ml.stock ?? 0, tn);
+}
 
 type SubTab = 'stock' | 'packs';
 
@@ -61,7 +57,7 @@ const parsePage = (v: string | null): number => Math.max(1, Math.floor(Number(v)
 @Component({
   selector: 'app-precio-stock',
   standalone: true,
-  imports: [RouterLink, CurrencyPipe, SearchBarComponent, PaginationComponent, ConfirmDialogComponent, TabsComponent, ProductFiltersComponent, PairCardComponent, ProductHistoryDialogComponent, PacksTabComponent, ProductSupplierDialogComponent, PairRowComponent, PairSheetComponent, PhoneFiltersComponent, FullSplitDialogComponent, FullPlansComponent, BottomSheetComponent, ThresholdSheetComponent],
+  imports: [RouterLink, CurrencyPipe, SearchBarComponent, PaginationComponent, ConfirmDialogComponent, TabsComponent, ProductFiltersComponent, PairCardComponent, ProductHistoryDialogComponent, PacksTabComponent, ProductSupplierDialogComponent, PairRowComponent, PairSheetComponent, PhoneFiltersComponent, ThresholdSheetComponent],
   templateUrl: './precio-stock.component.html',
   styleUrl: './precio-stock.component.scss'
 })
@@ -70,7 +66,6 @@ export class PrecioStockComponent {
   private readonly packsSvc = inject(PacksService);
   private readonly alertsSvc = inject(AlertsService);
   private readonly depositoSvc = inject(DepositoService);
-  private readonly hubSvc = inject(HubProductsService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -91,7 +86,7 @@ export class PrecioStockComponent {
   /** En el celu los tildes de selección (asignar proveedor a varios) aparecen solo con "Seleccionar". */
   readonly phoneSelecting = signal(false);
 
-  openPhonePair(pair: { ml: MlRow; tn: TnRow }): void {
+  openPhonePair(pair: ProductPair): void {
     this.phoneOpenId.set(getPairId(pair));
   }
 
@@ -199,7 +194,7 @@ export class PrecioStockComponent {
     return idx;
   });
 
-  getPairPackName(pair: { ml: MlRow; tn: TnRow; sku?: string }): string | null {
+  getPairPackName(pair: ProductPair): string | null {
     const sku = pair.sku || pair.ml.sku || pair.tn.sku;
     return sku ? (this.skuPackIndex().get(sku) ?? null) : null;
   }
@@ -224,188 +219,9 @@ export class PrecioStockComponent {
     return idx;
   });
 
-  getPairDepositoStock(pair: { ml: MlRow; tn: TnRow; sku?: string }): number {
+  getPairDepositoStock(pair: ProductPair): number {
     const sku = pair.sku || pair.ml.sku || pair.tn.sku;
     return sku ? (this.depositoBySku().get(sku) ?? 0) : 0;
-  }
-
-  /**
-   * Publis Full con reserva propia (las que pasaron por "Pasar a Full"), para el chip "Full N" de
-   * cada par y el diálogo "Repartir stock con Full". Lee la foto del catálogo (no le pega a ML/TN).
-   */
-  readonly fullReservesQuery = injectQuery(() => ({
-    queryKey: FULL_RESERVES_QUERY_KEY,
-    queryFn: () => this.hubSvc.listFullReserves(),
-    staleTime: 60 * 1000,
-  }));
-
-  private readonly fullBySku = computed(() => {
-    const idx = new Map<string, FullReserveWithKey>();
-    for (const r of this.fullReservesQuery.data()?.reserves ?? []) idx.set(r.sku, r);
-    return idx;
-  });
-
-  getPairFull(pair: { ml: MlRow; tn: TnRow; sku?: string }): FullReserveWithKey | null {
-    const sku = pair.sku || pair.ml.sku || pair.tn.sku;
-    const r = sku ? (this.fullBySku().get(sku) ?? null) : null;
-    const exp = sku ? this.fullExpected().get(sku) : undefined;
-    return r && exp ? { ...r, full: { ...r.full, stock: exp.full } } : r;
-  }
-
-  /**
-   * Lo que se acaba de guardar en "Repartir stock", hasta que el catálogo lo confirme. TN cambia al
-   * toque pero las dos publis de ML van por la Cola: sin esto el par se veía "Stock distinto" un
-   * momento y el chip Full seguía con el número viejo. Si ML no lo aplica en `FULL_EXPECTED_MS`, se
-   * vuelve a mostrar lo que diga el catálogo (y ahí sí, la diferencia real).
-   */
-  readonly fullExpected = signal<Map<string, { full: number; shared: number }>>(new Map());
-
-  onFullSplitApplied(variants: { sku: string; full: number; shared: number }[]): void {
-    const next = new Map(this.fullExpected());
-    for (const v of variants) next.set(v.sku, { full: v.full, shared: v.shared });
-    this.fullExpected.set(next);
-    const skus = variants.map((v) => v.sku);
-    setTimeout(() => this.dropFullExpected(skus), FULL_EXPECTED_MS);
-    // Mientras haya algo esperando, se relee cada 3 s: no depende de ver la tarea pasar por la
-    // cola (si ML la aplica antes de que se pidan las tareas activas, nunca se la ve salir).
-    if (!this.fullExpectedPoll) {
-      this.fullExpectedPoll = setInterval(() => {
-        if (!this.fullExpected().size) {
-          clearInterval(this.fullExpectedPoll);
-          this.fullExpectedPoll = undefined;
-          return;
-        }
-        this.refreshStockViews();
-      }, 3000);
-      const poll = this.fullExpectedPoll;
-      this.destroyRef.onDestroy(() => clearInterval(poll));
-    }
-  }
-
-  private fullExpectedPoll: ReturnType<typeof setInterval> | undefined;
-
-  private dropFullExpected(skus: string[]): void {
-    const next = new Map(this.fullExpected());
-    let changed = false;
-    for (const sku of skus) changed = next.delete(sku) || changed;
-    if (changed) this.fullExpected.set(next);
-  }
-
-  /** SKUs cuyo reparto ya muestra el catálogo (la publi Full, la normal y TN en el número guardado). */
-  private confirmedFullExpected(): string[] {
-    const reserves = this.fullBySku();
-    const out: string[] = [];
-    for (const [sku, exp] of this.fullExpected()) {
-      const r = reserves.get(sku);
-      if (!r) continue;
-      const fullOk = r.full.stock === exp.full;
-      const sharedOk = (!r.normal || r.normal.stock === exp.shared) && (!r.tn || r.tn.stock === exp.shared);
-      // El par de la página tiene que mostrarlo también: si no, al soltar se vería el valor viejo.
-      const pageOk = (this.analysis()?.matched ?? [])
-        .filter((p) => (p.sku || p.ml.sku || p.tn.sku) === sku)
-        .every((p) => p.ml.stock === exp.shared && p.tn.stock === exp.shared);
-      if (fullOk && sharedOk && pageOk) out.push(sku);
-    }
-    return out;
-  }
-
-  /** Envíos a Full por opción de venta (mismo SKU en ML), por SKU. */
-  private readonly fullPlanBySku = computed(() => {
-    const idx = new Map<string, FullPlanInfo>();
-    const money = (n: number | null | undefined) => (n != null && n > 0 ? `$${Math.round(n).toLocaleString('es-AR')}` : null);
-    for (const p of this.fullReservesQuery.data()?.plans ?? []) {
-      let label: string;
-      let title: string;
-      if (p.status === 'planned') {
-        label = `Full · a mandar ${p.units}`;
-        title = `Envío a Full: ${p.units} u. a mandar. Tocá para cambiar las unidades o registrar el envío.`;
-      } else if (p.status === 'sent') {
-        label = `Full · mandaste ${p.sentUnits ?? p.units}`;
-        title = `Mandaste ${p.sentUnits ?? p.units} u. a Full: esperando que Mercado Libre las reciba.`;
-      } else if (p.status === 'active') {
-        const n = p.fullStock != null ? ` ${p.fullStock}` : '';
-        label = `Full${n}`;
-        title = `Full activo${n ? `: ${p.fullStock} u. en el depósito de ML` : ''}. Su stock no se sincroniza con TN; lo tuyo sí.`;
-      } else {
-        continue;
-      }
-      const active = p.status === 'active';
-      const nextPrice = money(p.fullPrice) && !p.priceAppliedAt && p.fullPrice !== p.fullItemPrice ? money(p.fullPrice) : null;
-      const options: FullSaleOption[] = [
-        {
-          kind: 'full',
-          label: 'Venta Full',
-          price: money(p.fullItemPrice),
-          nextPrice,
-          note: active
-            ? (p.fullStock != null ? `${p.fullStock} u. en el depósito de ML` : 'Stock en el depósito de ML')
-            : 'Vende con tu stock hasta que ML reciba la mercadería',
-        },
-        {
-          kind: 'normal',
-          label: 'Venta normal',
-          price: money(p.normalPrice),
-          nextPrice: null,
-          note: p.own != null ? `${p.own} u. ${active ? 'propias' : 'compartidas'} · sincroniza con TN` : 'Sincroniza con TN',
-        },
-      ];
-      idx.set(p.sku, { key: p.key, productName: p.productName, label, title, editable: p.status === 'planned', options });
-    }
-    return idx;
-  });
-
-  /** Panel del envío a Full abierto desde el chip (unidades, "Mandé unidades", cancelar). */
-  readonly fullPlanOpen = signal<{ key: string; productName: string } | null>(null);
-  readonly fullPlanOpenPlans = computed(() => {
-    const open = this.fullPlanOpen();
-    return open ? (this.fullReservesQuery.data()?.plans ?? []).filter((p) => p.key === open.key) : [];
-  });
-
-  openFullPlan(pair: { ml: MlRow; tn: TnRow; sku?: string }): void {
-    const fp = this.getPairFullPlan(pair);
-    if (fp) this.fullPlanOpen.set({ key: fp.key, productName: fp.productName });
-  }
-
-  onFullPlanChanged(message: string): void {
-    this.fullNotice.set(message);
-    void this.queryClient.invalidateQueries({ queryKey: FULL_RESERVES_QUERY_KEY });
-    void this.queryClient.invalidateQueries({ queryKey: [...ANALYSIS_BASE_KEY] });
-  }
-
-  getPairFullPlan(pair: { ml: MlRow; tn: TnRow; sku?: string }): FullPlanInfo | null {
-    const sku = pair.sku || pair.ml.sku || pair.tn.sku;
-    return sku ? (this.fullPlanBySku().get(sku) ?? null) : null;
-  }
-
-  /** Reserva abierta en "Repartir stock con Full". */
-  readonly fullSplit = signal<FullReserveWithKey | null>(null);
-  readonly fullNotice = signal<string | null>(null);
-
-  openFullSplit(pair: { ml: MlRow; tn: TnRow; sku?: string }): void {
-    const r = this.getPairFull(pair);
-    if (r) this.fullSplit.set(r);
-  }
-
-  /**
-   * Guardó el reparto: TN ya cambió y ML va por la Cola (tarda unos segundos). Se piden las tareas
-   * activas para que el par diga "Actualizándose…" en vez de "Stock distinto", y cuando la tarea sale
-   * de la cola se relee el catálogo (ver el effect de `queuedStockKeys`). Un stock que quedó fijo de
-   * un "Sincronizar" anterior (`localOverrides`) ya no vale: lo nuevo viene de la foto.
-   */
-  onFullSplitDone(message: string): void {
-    const sku = this.fullSplit()?.sku;
-    this.fullSplit.set(null);
-    if (sku) {
-      const next = new Map(this.localOverrides());
-      for (const pair of this.analysis()?.matched ?? []) {
-        if ((pair.sku || pair.ml.sku || pair.tn.sku) === sku) next.delete(getPairId(pair));
-      }
-      this.localOverrides.set(next);
-    }
-    void this.activeTasksQuery.refetch();
-    this.fullNotice.set(`${message} Mercado Libre se actualiza en unos segundos (Cola ML).`);
-    this.refreshStockViews();
-    setTimeout(() => this.refreshStockViews(), 5000);
   }
 
   /** SKUs con una regla de alerta configurada, para pintar la campanita de la cabecera del par. */
@@ -420,7 +236,7 @@ export class PrecioStockComponent {
     return new Set(rules.map(r => r.sku));
   });
 
-  pairHasAlert(pair: { ml: MlRow; tn: TnRow; sku?: string }): boolean {
+  pairHasAlert(pair: ProductPair): boolean {
     const sku = pair.sku || pair.ml.sku || pair.tn.sku;
     return !!sku && this.skusWithAlert().has(sku);
   }
@@ -428,7 +244,7 @@ export class PrecioStockComponent {
   /** Producto cuya alerta se está editando (modal abierto). */
   readonly alertTarget = signal<ThresholdTarget | null>(null);
 
-  async openAlert(pair: { ml: MlRow; tn: TnRow; sku?: string }): Promise<void> {
+  async openAlert(pair: ProductPair): Promise<void> {
     const sku = pair.sku || pair.ml.sku || pair.tn.sku;
     if (!sku) return;
     // Sin las reglas no se sabe si ya tiene alerta: ofrecer "Crear" pisaría el umbral guardado.
@@ -482,11 +298,11 @@ export class PrecioStockComponent {
 
   collapsedPairs = signal<Set<string>>(new Set());
 
-  isPairCollapsed(pair: { ml: MlRow; tn: TnRow }): boolean {
+  isPairCollapsed(pair: ProductPair): boolean {
     return this.collapsedPairs().has(getPairId(pair));
   }
 
-  togglePair(pair: { ml: MlRow; tn: TnRow }): void {
+  togglePair(pair: ProductPair): void {
     const id = getPairId(pair);
     this.collapsedPairs.update(s => {
       const n = new Set(s);
@@ -520,7 +336,7 @@ export class PrecioStockComponent {
 
   pendingUpdatesCount = computed(() => this.savingPairIds().size);
 
-  isPairPending(pair: { ml: MlRow; tn: TnRow }): boolean {
+  isPairPending(pair: ProductPair): boolean {
     return this.savingPairIds().has(getPairId(pair));
   }
 
@@ -529,14 +345,14 @@ export class PrecioStockComponent {
    * ese set no distingue un update de precio de uno de stock, y un precio en vuelo no explica que
    * los stocks difieran: taparía un conflicto real.
    */
-  isPairStockQueued(pair: { ml: MlRow; tn: TnRow }): boolean {
+  isPairStockQueued(pair: ProductPair): boolean {
     return this.queuedStockKeys().has(getMlTaskKey(pair.ml.itemId, pair.ml.variationId));
   }
 
   /** SKU del par cuyo historial se está mirando; null = diálogo cerrado. */
   readonly historySku = signal<string | null>(null);
   /** Stock actual de cada canal para el par abierto: se lo pasamos al diálogo (ver su doc). */
-  readonly historyStock = signal<{ ml: number | null; tn: number | null }>({ ml: null, tn: null });
+  readonly historyStock = signal<{ ml: number | null; tn: number | null; full: boolean }>({ ml: null, tn: null, full: false });
 
   /** Proveedor de cada SKU (vigente + config), el mismo dato que Precios. No le pega a ML/TN. */
   private readonly pricingSvc = inject(PricingService);
@@ -547,7 +363,7 @@ export class PrecioStockComponent {
     refetchOnWindowFocus: false,
   }));
 
-  pairSupplierLabel(pair: { ml: MlRow; tn: TnRow; sku?: string }): string | null {
+  pairSupplierLabel(pair: ProductPair): string | null {
     const sku = pair.sku || pair.ml.sku || pair.tn.sku;
     const data = this.suppliersQuery.data();
     return sku && data ? supplierChipLabel(data.bySku[sku], data.suppliers) : null;
@@ -568,7 +384,7 @@ export class PrecioStockComponent {
   /** SKU cuyo proveedor se está eligiendo (diálogo abierto). */
   readonly supplierEdit = signal<{ sku: string; info: SkuSupplierInfo | null; note: string | null } | null>(null);
 
-  openSupplier(pair: { ml: MlRow; tn: TnRow; sku?: string }): void {
+  openSupplier(pair: ProductPair): void {
     const sku = pair.sku || pair.ml.sku || pair.tn.sku;
     if (!sku) return;
     const pack = this.getPairPackName(pair);
@@ -588,7 +404,7 @@ export class PrecioStockComponent {
   readonly selectedSkuList = computed(() => [...this.selectedSkus()]);
   readonly bulkSupplierOpen = signal(false);
 
-  pairSku(pair: { ml: MlRow; tn: TnRow; sku?: string }): string {
+  pairSku(pair: ProductPair): string {
     return pair.sku || pair.ml.sku || pair.tn.sku || '';
   }
 
@@ -600,7 +416,7 @@ export class PrecioStockComponent {
     return skus.length > 0 && skus.every((s) => sel.has(s));
   });
 
-  toggleSelected(pair: { ml: MlRow; tn: TnRow; sku?: string }): void {
+  toggleSelected(pair: ProductPair): void {
     const sku = this.pairSku(pair);
     if (!sku) return;
     this.selectedSkus.update((cur) => {
@@ -633,14 +449,14 @@ export class PrecioStockComponent {
     return inPacks ? `${base} ${inPacks === 1 ? 'Uno es' : `${inPacks} son`} de un pack: se aplica al pack entero (sus modelos lo heredan).` : base;
   });
 
-  openHistory(pair: { ml: MlRow; tn: TnRow; sku?: string }): void {
+  openHistory(pair: ProductPair): void {
     const sku = pair.sku || pair.ml.sku || pair.tn.sku;
     if (!sku) return;
-    this.historyStock.set({ ml: this.getDisplayStock(pair, 'ml'), tn: this.getDisplayStock(pair, 'tn') });
+    this.historyStock.set({ ml: this.getDisplayStock(pair, 'ml'), tn: this.getDisplayStock(pair, 'tn'), full: pair.full === true });
     this.historySku.set(sku);
   }
 
-  getPairError(pair: { ml: MlRow; tn: TnRow }): string | null {
+  getPairError(pair: ProductPair): string | null {
     return this.pairErrors().get(getPairId(pair)) ?? null;
   }
 
@@ -684,9 +500,8 @@ export class PrecioStockComponent {
       if (this.analysis()) this.initPairPrices();
     });
 
-    // Una tarea de stock que sale de la cola (aplicada o fallada) cambió ML: se relee el catálogo y
-    // las reservas Full. "Sincronizar" tiene su propio polling; esto cubre "Repartir stock" y las
-    // tareas que nacieron en otra pantalla.
+    // Una tarea de stock que sale de la cola (aplicada o fallada) cambió ML: se relee el catálogo.
+    // "Sincronizar" tiene su propio polling; esto cubre las tareas que nacieron en otra pantalla.
     effect(() => {
       const keys = this.queuedStockKeys();
       const gone = [...this.lastQueuedStockKeys].some((k) => !keys.has(k));
@@ -695,21 +510,11 @@ export class PrecioStockComponent {
         untracked(() => this.refreshStockViews());
       }
     });
-
-    // El reparto esperado se suelta apenas el catálogo lo confirma.
-    effect(() => {
-      this.fullReservesQuery.data();
-      this.analysis();
-      if (!this.fullExpected().size) return;
-      const done = untracked(() => this.confirmedFullExpected());
-      if (done.length) untracked(() => this.dropFullExpected(done));
-    });
   }
 
-  /** Relee el catálogo, las reservas Full y el historial de stock (el de las dos publis y TN). */
+  /** Relee el catálogo y el historial de stock. */
   private refreshStockViews(): void {
     void this.queryClient.invalidateQueries({ queryKey: [...ANALYSIS_BASE_KEY] });
-    void this.queryClient.invalidateQueries({ queryKey: FULL_RESERVES_QUERY_KEY });
     void this.queryClient.invalidateQueries({ queryKey: ['sync', 'stock-history'] });
   }
 
@@ -731,13 +536,11 @@ export class PrecioStockComponent {
     if (page >= 1 && page <= pages) this.currentPage.set(page);
   }
 
-  getDisplayStock(pair: { ml: MlRow; tn: TnRow }, channel: 'ml' | 'tn'): number {
+  getDisplayStock(pair: ProductPair, channel: 'ml' | 'tn'): number {
     const id = getPairId(pair);
     const ov = this.localOverrides().get(id);
-    if (ov?.stock !== undefined) return ov.stock;
-    const sku = (pair as { sku?: string }).sku || pair.ml.sku || pair.tn.sku;
-    const exp = sku ? this.fullExpected().get(sku) : undefined;
-    if (exp) return exp.shared;
+    // En Full lo único que se cambia desde acá es TN.
+    if (ov?.stock !== undefined && !(pair.full && channel === 'ml')) return ov.stock;
     return channel === 'ml' ? (pair.ml.stock ?? 0) : (pair.tn.stock ?? 0);
   }
 
@@ -756,7 +559,7 @@ export class PrecioStockComponent {
   }
 
   /** Otras filas de la página actual que comparten el mismo producto TN (variantes hermanas). */
-  private tnSiblingPairs(pair: { ml: MlRow; tn: TnRow }): { ml: MlRow; tn: TnRow }[] {
+  private tnSiblingPairs(pair: ProductPair): ProductPair[] {
     return this.currentPagePairs().filter(p => p.tn.productId === pair.tn.productId);
   }
 
@@ -766,7 +569,7 @@ export class PrecioStockComponent {
    * En TN el "aplicar a todas las variantes" es una elección del usuario (applyTnAll), así que
    * solo se bloquean las filas hermanas cuando esa elección fue confirmada.
    */
-  private pairIdsForPriceUpdate(pair: { ml: MlRow; tn: TnRow }, applyTnAll: boolean): string[] {
+  private pairIdsForPriceUpdate(pair: ProductPair, applyTnAll: boolean): string[] {
     const ids = new Set<string>([getPairId(pair)]);
     if (pair.ml.variationId) {
       for (const p of this.currentPagePairs()) {
@@ -779,11 +582,11 @@ export class PrecioStockComponent {
     return [...ids];
   }
 
-  private addPricePending(pair: { ml: MlRow; tn: TnRow }, applyTnAll: boolean): void {
+  private addPricePending(pair: ProductPair, applyTnAll: boolean): void {
     for (const id of this.pairIdsForPriceUpdate(pair, applyTnAll)) this.addPendingPair(id);
   }
 
-  private removePricePending(pair: { ml: MlRow; tn: TnRow }, applyTnAll: boolean): void {
+  private removePricePending(pair: ProductPair, applyTnAll: boolean): void {
     for (const id of this.pairIdsForPriceUpdate(pair, applyTnAll)) this.removePendingPair(id);
   }
 
@@ -793,12 +596,12 @@ export class PrecioStockComponent {
   private initPairPrices(): void {
     for (const pair of this.analysis()?.matched ?? []) {
       const id = getPairId(pair);
-      const base = Math.min(pair.ml.stock ?? 0, pair.tn.stock ?? 0);
+      const base = startingStock(pair);
       const prevBase = this.syncStockBase.get(id);
       this.syncStockBase.set(id, base);
       const cur = this.pairPrices.get(id);
       if (cur) {
-        // El stock cambió (Repartir stock, una venta, un cambio en otra pantalla): el input sigue al
+        // El stock cambió (una venta, un cambio en otra pantalla): el input sigue al
         // catálogo, salvo que la usuaria ya haya escrito otro número.
         if (prevBase !== undefined && prevBase !== base && cur.syncStock === prevBase) cur.syncStock = base;
         continue;
@@ -806,26 +609,26 @@ export class PrecioStockComponent {
       this.pairPrices.set(id, {
         priceML: pair.ml.price ?? 0,
         priceTN: pair.tn.price ?? 0,
-        syncStock: Math.min(pair.ml.stock ?? 0, pair.tn.stock ?? 0),
+        syncStock: startingStock(pair),
       });
     }
   }
 
-  getPairPrices(pair: { ml: MlRow; tn: TnRow }): PairPrices {
+  getPairPrices(pair: ProductPair): PairPrices {
     const id = getPairId(pair);
     let p = this.pairPrices.get(id);
     if (!p) {
       p = {
         priceML: pair.ml.price ?? 0,
         priceTN: pair.tn.price ?? 0,
-        syncStock: Math.min(pair.ml.stock ?? 0, pair.tn.stock ?? 0),
+        syncStock: startingStock(pair),
       };
       this.pairPrices.set(id, p);
     }
     return p;
   }
 
-  updatePrices(pair: { ml: MlRow; tn: TnRow }): void {
+  updatePrices(pair: ProductPair): void {
     const p = this.getPairPrices(pair);
     if (p.priceML <= 0 && p.priceTN <= 0) {
       this.saveError = 'Ingresá al menos un precio mayor a 0.';
@@ -850,7 +653,7 @@ export class PrecioStockComponent {
    * si quiere aplicarlo a todas las variantes del producto TN o solo a la variante editada
    * (modal separado y con el nombre de la plataforma explícito, distinto del de ML).
    */
-  private continueAfterMlConfirmation(pair: { ml: MlRow; tn: TnRow }, priceML: number, priceTN: number, priceTNChanged: boolean): void {
+  private continueAfterMlConfirmation(pair: ProductPair, priceML: number, priceTN: number, priceTNChanged: boolean): void {
     if (priceTNChanged && this.tnSiblingPairs(pair).length > 1) {
       this.confirmPriceAllTN.set({ pair, priceML, priceTN });
       return;
@@ -859,7 +662,7 @@ export class PrecioStockComponent {
   }
 
   /** Confirmación pendiente de aplicar el precio ML a todas las variaciones de un ítem (Mercado Libre). */
-  confirmPriceAllML = signal<{ pair: { ml: MlRow; tn: TnRow }; priceML: number; priceTN: number; priceTNChanged: boolean } | null>(null);
+  confirmPriceAllML = signal<{ pair: ProductPair; priceML: number; priceTN: number; priceTNChanged: boolean } | null>(null);
 
   confirmApplyPriceToAllML(): void {
     const c = this.confirmPriceAllML();
@@ -873,7 +676,7 @@ export class PrecioStockComponent {
   }
 
   /** Confirmación pendiente de aplicar el precio TN a todas las variantes de un producto (Tienda Nube). */
-  confirmPriceAllTN = signal<{ pair: { ml: MlRow; tn: TnRow }; priceML: number; priceTN: number } | null>(null);
+  confirmPriceAllTN = signal<{ pair: ProductPair; priceML: number; priceTN: number } | null>(null);
 
   confirmApplyPriceToAllTN(): void {
     const c = this.confirmPriceAllTN();
@@ -890,7 +693,7 @@ export class PrecioStockComponent {
     this.doUpdatePrices(c.pair, c.priceML, c.priceTN, false);
   }
 
-  private doUpdatePrices(pair: { ml: MlRow; tn: TnRow }, priceML: number, priceTN: number, applyTnAll: boolean): void {
+  private doUpdatePrices(pair: ProductPair, priceML: number, priceTN: number, applyTnAll: boolean): void {
     const id = getPairId(pair);
     this.saveError = null;
     this.clearPairError(id);
@@ -927,7 +730,7 @@ export class PrecioStockComponent {
    * - Si el usuario eligió aplicar el precio TN a todas las variantes (applyTnAll), propagamos
    *   el nuevo precio TN a todas las filas del mismo producto TN.
    */
-  private applyPricesLocally(pair: { ml: MlRow; tn: TnRow }, prices: { priceML: number; priceTN: number }, applyTnAll: boolean): void {
+  private applyPricesLocally(pair: ProductPair, prices: { priceML: number; priceTN: number }, applyTnAll: boolean): void {
     const id = getPairId(pair);
     this.setLocalOverride(id, prices);
     const cur = this.pairPrices.get(id);
@@ -958,7 +761,7 @@ export class PrecioStockComponent {
     }
   }
 
-  private pollMlTask(pair: { ml: MlRow; tn: TnRow }, taskId: number, intendedPrices: { priceML: number; priceTN: number }, applyTnAll: boolean): void {
+  private pollMlTask(pair: ProductPair, taskId: number, intendedPrices: { priceML: number; priceTN: number }, applyTnAll: boolean): void {
     const pairId = getPairId(pair);
     this.pollStop.get(pairId)?.next();
     const stop$ = new Subject<void>();
@@ -991,7 +794,7 @@ export class PrecioStockComponent {
     });
   }
 
-  syncStock(pair: { ml: MlRow; tn: TnRow }): void {
+  syncStock(pair: ProductPair): void {
     const id = getPairId(pair);
     const p = this.getPairPrices(pair);
     const stock = Math.max(0, Math.floor(p.syncStock));
@@ -1004,7 +807,8 @@ export class PrecioStockComponent {
       variantId: pair.tn.variantId,
       priceML: 0,
       priceTN: 0,
-      stockML: stock,
+      // En Full el stock de ML lo maneja ML: se guarda solo TN.
+      stockML: pair.full ? undefined : stock,
       stockTN: stock,
     }).subscribe({
       next: (res) => {
@@ -1026,7 +830,7 @@ export class PrecioStockComponent {
     });
   }
 
-  private applyStockLocally(pair: { ml: MlRow; tn: TnRow }, stock: number): void {
+  private applyStockLocally(pair: ProductPair, stock: number): void {
     const id = getPairId(pair);
     this.setLocalOverride(id, { stock });
     const cur = this.pairPrices.get(id);
@@ -1034,7 +838,7 @@ export class PrecioStockComponent {
     this.conflicts.updatePairInCache(id, { stock }, this.currentQueryKey, this.stockFilter());
   }
 
-  private pollMlStockTask(pair: { ml: MlRow; tn: TnRow }, taskId: number, stock: number): void {
+  private pollMlStockTask(pair: ProductPair, taskId: number, stock: number): void {
     const pairId = getPairId(pair);
     const pollKey = `${pairId}::stock`;
     this.pollStop.get(pollKey)?.next();

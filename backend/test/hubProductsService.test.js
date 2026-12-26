@@ -164,56 +164,48 @@ test('linkCandidates ofrece las variantes del canal pedido que no tienen par en 
   assert.equal(linkCandidates(catalog, 'tn', 'monob').length, 1);
 });
 
-test('dos opciones de venta del mismo User Product (comparten SKU) no son SKU repetido, marcada o no la Full', () => {
-  const up = (id, sku, extra = {}) => ml(id, null, sku, { format: 'up', familyName: 'Agenda Aura', domainId: 'MLA-AGENDAS', ...extra });
-  const tnRows = [tn(10, 1, 'AURA-BEIGE'), tn(10, 2, 'AURA-NEGRO')];
-  // Recién agregada la opción: ML todavía no marcó ninguna como Full.
-  const fresh = [up('MLA1', 'AURA-BEIGE', { upId: 'U1' }), up('MLA2', 'AURA-NEGRO', { upId: 'U2' }), up('MLA3', 'AURA-BEIGE', { upId: 'U1' }), up('MLA4', 'AURA-NEGRO', { upId: 'U2' })];
-  let [g] = buildHubProducts({ mlRows: fresh, tnRows });
+// ─── Publicaciones en Full (lib/mlFull.js): solo se muestran ─────────────────
+
+test('Full: se muestra con su producto de TN (también con SKU -FULL), sin desincronizado ni sin par', () => {
+  for (const sku of ['70001', '70001-FULL']) {
+    const [g, ...rest] = buildHubProducts({ mlRows: [ml('MLA1', null, sku, { stock: 7, fulfillment: true })], tnRows: [tn(1, 1, '70001', { stock: 3 })] });
+    assert.equal(rest.length, 0);
+    assert.equal(g.status, 'linked');
+    assert.equal(g.ml[0].full, true);
+    assert.deepEqual([g.hasFull, g.fullStock, g.mlStock, g.tnStock], [true, 7, 0, 3]);
+    assert.equal(g.rows.length, 1);
+    assert.equal(g.rows[0].full, true);
+    assert.equal(g.rows[0].tn.variantId, 1);
+  }
+});
+
+test('Full: dos opciones de venta del mismo User Product son un producto y el stock se cuenta una vez', () => {
+  const up = (id, extra) => ml(id, null, 'A', { format: 'up', upId: 'U1', stock: 24, ...extra });
+  const [g, ...rest] = buildHubProducts({ mlRows: [up('MLA1', { fulfillment: true }), up('MLA2', { fulfillment: true })], tnRows: [tn(1, 1, 'A', { stock: 19 })] });
+  assert.equal(rest.length, 0);
+  assert.equal(g.fullStock, 24);
   assert.equal(g.status, 'linked');
-  assert.equal(g.rows.filter((r) => r.sameUpOption).length, 2);
-  // Con la opción Full marcada (markFullOptions): va como Full.
-  const marked = fresh.map((r) => (r.itemId === 'MLA3' || r.itemId === 'MLA4' ? { ...r, fullOption: true } : r));
-  [g] = buildHubProducts({ mlRows: marked, tnRows });
+  assert.equal(g.variantCount, 1);
+});
+
+test('Full: con una publicación normal del mismo SKU, TN va con la normal y no es SKU repetido', () => {
+  const [g, ...rest] = buildHubProducts({ mlRows: [ml('MLA1', null, 'A', { fulfillment: true, stock: 9 }), ml('MLA2', null, 'A')], tnRows: [tn(1, 1, 'A')] });
+  assert.equal(rest.length, 0);
   assert.equal(g.status, 'linked');
-  assert.equal(g.rows.filter((r) => r.full).length, 2);
+  assert.equal(g.rows.find((r) => r.tn).ml.itemId, 'MLA2');
+  assert.equal(g.rows.find((r) => r.full).tn, null);
 });
 
-test('opción Full que ML todavía no activó: sigue sincronizando (fullPending); con la mercadería en Full, ya no', () => {
-  const up = (id, sku, extra = {}) => ml(id, null, sku, { format: 'up', familyName: 'Agenda Aura', domainId: 'MLA-AGENDAS', upId: 'U1', ...extra });
-  const tnRows = [tn(10, 1, 'AURA-BEIGE')];
-  let [g] = buildHubProducts({ mlRows: [up('MLA1', 'AURA-BEIGE'), up('MLA3', 'AURA-BEIGE', { fullOption: true })], tnRows });
-  assert.equal(g.rows.find((r) => r.full).fullPending, true);
-  assert.equal(g.ml.find((p) => p.itemId === 'MLA3').fullPending, true);
-  [g] = buildHubProducts({ mlRows: [up('MLA1', 'AURA-BEIGE'), up('MLA3', 'AURA-BEIGE', { fullOption: true, fullActive: true })], tnRows });
-  assert.equal(g.rows.find((r) => r.full).fullPending, undefined);
-  assert.equal(g.ml.find((p) => p.itemId === 'MLA3').fullPending, undefined);
-  // Una publi -FULL (modelo viejo) nunca es "pendiente": tiene su propio stock.
-  [g] = buildHubProducts({ mlRows: [up('MLA1', 'AURA-BEIGE'), ml('MLA5', null, 'AURA-BEIGE-FULL')], tnRows });
-  assert.equal(g.rows.find((r) => r.full)?.fullPending, undefined);
+test('Full: solo en ML → only_ml, y no se ofrece para vincular', () => {
+  const catalog = { mlRows: [ml('MLA1', null, 'A', { fulfillment: true })], tnRows: [] };
+  assert.equal(buildHubProducts(catalog)[0].status, 'only_ml');
+  assert.deepEqual(linkCandidates(catalog, 'ml'), []);
 });
 
-test('opciones de venta del mismo User Product: un solo producto, la segunda como misma opción (no "solo ML")', () => {
-  const groups = buildHubProducts({
-    mlRows: [
-      { itemId: 'MLA1', variationId: null, sku: 'RAYADA', stock: 50, title: 'Repuesto', format: 'up', upId: 'U1' },
-      { itemId: 'MLA9', variationId: null, sku: 'RAYADA', stock: 50, title: 'Repuesto', format: 'up', upId: 'U1' },
-    ],
-    tnRows: [{ productId: 1, variantId: 2, sku: 'RAYADA', stock: 50 }],
-  });
-  assert.equal(groups.length, 1);
-  assert.equal(groups[0].status, 'linked');
-  assert.equal(groups[0].rows.filter((r) => r.sameUpOption).length, 1);
-});
-
-test('markFullOptions: con la marca de ML en todas las opciones, la del plan de Full es la Full (Aura 2026-12-08)', async () => {
-  const { markFullOptions, isFullRow } = await import('../src/lib/mlFull.js');
-  const rows = [
-    { itemId: 'MLA1', sku: 'A', upId: 'U1', full: true },
-    { itemId: 'MLA9', sku: 'A', upId: 'U1', full: true },
-  ];
-  markFullOptions(rows);
-  assert.deepEqual(rows.filter(isFullRow), [], 'sin plan no se sabe cuál es');
-  markFullOptions(rows, new Set(['MLA1']));
-  assert.deepEqual(rows.filter(isFullRow).map((r) => r.itemId), ['MLA1']);
+test('Full: opción normal y opción en Full del mismo User Product → sigue mostrando que está en Full', () => {
+  const up = (id, extra) => ml(id, null, 'A', { format: 'up', upId: 'U1', stock: 3, ...extra });
+  for (const mlRows of [[up('MLA1'), up('MLA2', { fulfillment: true, stock: 9 })], [up('MLA2', { fulfillment: true, stock: 9 }), up('MLA1')]]) {
+    const [g] = buildHubProducts({ mlRows, tnRows: [tn(1, 1, 'A', { stock: 3 })] });
+    assert.deepEqual([g.hasFull, g.fullStock, g.mlStock, g.status], [true, 9, 3, 'linked']);
+  }
 });

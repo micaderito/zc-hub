@@ -4,9 +4,11 @@
  * - sync_audit: historial de cada descuento de stock (canal, orden, SKU, cantidad, antes/después, fecha)
  */
 
+import crypto from 'node:crypto';
 import pg from 'pg';
 import { hashPassword } from './lib/authTokens.js';
 import { wakeQueue } from './lib/queuePolling.js';
+import { isTaskRunning } from './lib/runningTasks.js';
 
 const { Pool } = pg;
 
@@ -228,6 +230,8 @@ export async function initDb() {
     `);
     // Migración: agrega target_price a tablas ya creadas (price_ml).
     await p.query(`ALTER TABLE ml_pending_tasks ADD COLUMN IF NOT EXISTS target_price NUMERIC(15,2);`);
+    // Quién tiene el lock: un worker solo late y cierra la tarea que sigue siendo suya.
+    await p.query(`ALTER TABLE ml_pending_tasks ADD COLUMN IF NOT EXISTS lock_token VARCHAR(64);`);
 
     // ── Sección de Precios (fase 2) ─────────────────────────────────────────────
     // Valores fijos del motor de precios: una sola fila, precargada con los del Excel y editable
@@ -249,8 +253,6 @@ export async function initDb() {
       );
     `);
     await p.query(`INSERT INTO pricing_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;`);
-    // Costos de Envíos Full (almacenamiento, colecta…): lib/pricing.js buildFullSettings.
-    await p.query(`ALTER TABLE pricing_settings ADD COLUMN IF NOT EXISTS full_settings JSONB;`);
 
     // Tramos de comisión fija de ML: hasta max_price (precio publicado), la fija es fixed_fee.
     // NULL en max_price = tramo superior (sin tope). Precargados con los del Excel.
@@ -659,33 +661,6 @@ export async function initDb() {
       );
     `);
     await p.query(`CREATE INDEX IF NOT EXISTS idx_deposito_movements_item ON deposito_movements (item_id, created_at DESC);`);
-    // Envíos Full por "opción de venta" (lib/mlFull.js): cuántas unidades de un SKU se van a mandar
-    // al depósito de ML. El stock se carga entero en la publicación (lo de Full + lo propio) y se
-    // descuenta lo mandado cuando la usuaria confirma "Mandé unidades a Full". Un plan abierto
-    // (planned/sent) por SKU.
-    await p.query(`
-      CREATE TABLE IF NOT EXISTS ml_full_plans (
-        id SERIAL PRIMARY KEY,
-        group_key VARCHAR(128),
-        sku VARCHAR(255) NOT NULL,
-        up_id VARCHAR(64),
-        full_item_id VARCHAR(64),
-        normal_item_id VARCHAR(64),
-        units INTEGER NOT NULL DEFAULT 0 CHECK (units >= 0),
-        status VARCHAR(16) NOT NULL DEFAULT 'planned' CHECK (status IN ('planned', 'sent', 'active', 'cancelled')),
-        sent_units INTEGER,
-        sent_at TIMESTAMPTZ,
-        active_at TIMESTAMPTZ,
-        needs_confirm BOOLEAN NOT NULL DEFAULT FALSE,
-        actor VARCHAR(128),
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-    `);
-    await p.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_ml_full_plans_open ON ml_full_plans (sku) WHERE status IN ('planned', 'sent');`);
-    // Precio Full guardado por el asistente: se aplica cuando ML recibe la mercadería (mlFullPlans.js).
-    await p.query(`ALTER TABLE ml_full_plans ADD COLUMN IF NOT EXISTS full_price NUMERIC(12,2);`);
-    await p.query(`ALTER TABLE ml_full_plans ADD COLUMN IF NOT EXISTS price_applied_at TIMESTAMPTZ;`);
     // Precarga los dos insumos de embalaje que ya se guardan en Marañón. Solo si la tabla está
     // vacía: así una fila borrada a mano (ya no se compra ese insumo) no resucita en cada reinicio.
     const depositoCount = await p.query(`SELECT COUNT(*)::int AS n FROM deposito_stock`);
@@ -1669,6 +1644,10 @@ export const MLTASK_STALE_LOCK_MS = 4 * MLTASK_HEARTBEAT_MS;
  * Sin esto quedaban trabadas para siempre — 'processing' no volvía a entrar nunca en esta query.
  * La recuperación cuenta como intento (attempts + 1) para que una tarea que voltee al proceso una
  * y otra vez termine en failed en vez de reiniciarlo en loop.
+ *
+ * Una 'pending' con el lock vigente se volvió a encolar mientras corría: no se reclama hasta que el
+ * worker que la tiene la suelte, para que nunca haya dos escribiendo la misma. `lockToken` identifica
+ * a quien la reclamó (ver touchMlTaskLock / updateMlTaskStatus).
  */
 export async function claimNextMlTask() {
   const p = getPool();
@@ -1682,7 +1661,8 @@ export async function claimNextMlTask() {
               context_json AS "contextJson", attempts, status
        FROM ml_pending_tasks
        WHERE (
-               ((status = 'pending' OR (status = 'failed' AND attempts < 5)) AND next_run_at <= NOW())
+               ((status = 'pending' OR (status = 'failed' AND attempts < 5)) AND next_run_at <= NOW()
+                AND (locked_at IS NULL OR locked_at < NOW() - ($1::int * INTERVAL '1 millisecond')))
                OR (status = 'processing' AND attempts < 5
                    AND locked_at IS NOT NULL AND locked_at < NOW() - ($1::int * INTERVAL '1 millisecond'))
              )
@@ -1694,20 +1674,21 @@ export async function claimNextMlTask() {
     const task = r.rows[0];
     if (!task) { await client.query('COMMIT'); return null; }
     const reclaimed = task.status === 'processing';
+    const lockToken = crypto.randomUUID();
     await client.query(
       `UPDATE ml_pending_tasks
-       SET status = 'processing', locked_at = NOW(), updated_at = NOW(),
+       SET status = 'processing', locked_at = NOW(), lock_token = $3, updated_at = NOW(),
            attempts = attempts + $2,
            last_error = CASE WHEN $2 = 1 THEN 'Recuperada: el worker anterior se cortó a mitad de la tarea' ELSE last_error END
        WHERE id = $1`,
-      [task.id, reclaimed ? 1 : 0]
+      [task.id, reclaimed ? 1 : 0, lockToken]
     );
     await client.query('COMMIT');
     if (reclaimed) {
       console.warn(`[MLQueue] Tarea ${task.id} (${task.kind}) recuperada: lock vencido, el worker anterior no terminó.`);
     }
     const { status, ...claimed } = task;
-    return { ...claimed, attempts: task.attempts + (reclaimed ? 1 : 0) };
+    return { ...claimed, lockToken, attempts: task.attempts + (reclaimed ? 1 : 0) };
   } catch (e) {
     await client.query('ROLLBACK');
     console.error('claimNextMlTask:', e.message);
@@ -1720,15 +1701,18 @@ export async function claimNextMlTask() {
 /**
  * Latido del worker sobre la tarea que está procesando: refresca `locked_at` para que otro worker
  * (o este mismo tras un reinicio) no la dé por abandonada mientras sigue viva. No toca `updated_at`
- * para no mover la columna "Actualizado" que ve la usuaria en la UI cada 30s.
+ * para no mover la columna "Actualizado" que ve la usuaria en la UI cada 30s. Una 'pending' con lock
+ * es una que se volvió a encolar mientras corría: el worker sigue con ella, así que también late.
+ * Si otro worker la recuperó (lock vencido), el token ya no coincide y no late nada.
  */
-export async function touchMlTaskLock(taskId) {
+export async function touchMlTaskLock(taskId, lockToken) {
   const p = getPool();
   if (!p) return false;
   try {
     const r = await p.query(
-      `UPDATE ml_pending_tasks SET locked_at = NOW() WHERE id = $1 AND status = 'processing'`,
-      [taskId]
+      `UPDATE ml_pending_tasks SET locked_at = NOW()
+       WHERE id = $1 AND lock_token = $2 AND locked_at IS NOT NULL AND status IN ('processing', 'pending')`,
+      [taskId, lockToken]
     );
     return (r.rowCount ?? 0) > 0;
   } catch (e) {
@@ -1737,8 +1721,12 @@ export async function touchMlTaskLock(taskId) {
   }
 }
 
-/** Marca una tarea como done o failed, actualiza intentos y backoff. */
-export async function updateMlTaskStatus(taskId, status, errorMsg = null) {
+/**
+ * Cierra una tarea como done o failed (intentos y backoff) y suelta su lock. Solo si el lock sigue
+ * siendo de `lockToken`: si otro worker la recuperó, el que llega tarde no le pisa nada. Si se volvió a
+ * encolar mientras corría queda 'pending' tal cual, para que después corra con el valor nuevo.
+ */
+export async function updateMlTaskStatus(taskId, status, errorMsg, lockToken) {
   const p = getPool();
   if (!p) return false;
   try {
@@ -1749,14 +1737,19 @@ export async function updateMlTaskStatus(taskId, status, errorMsg = null) {
       const attempts = (r.rows[0]?.attempts ?? 0) + 1;
       nextRunAt = new Date(Date.now() + Math.pow(attempts, 2) * 10_000);
     }
-    await p.query(
+    const r = await p.query(
       `UPDATE ml_pending_tasks
-       SET status = $1, last_error = $2, attempts = attempts + 1,
-           next_run_at = $3, locked_at = NULL, updated_at = NOW()
-       WHERE id = $4`,
-      [status, errorMsg, nextRunAt, taskId]
+       SET status = CASE WHEN status = 'pending' THEN status ELSE $1::varchar END,
+           last_error = CASE WHEN status = 'pending' THEN last_error ELSE $2::text END,
+           attempts = CASE WHEN status = 'pending' THEN attempts ELSE attempts + 1 END,
+           next_run_at = CASE WHEN status = 'pending' THEN next_run_at ELSE $3::timestamptz END,
+           locked_at = NULL, lock_token = NULL, updated_at = NOW()
+       WHERE id = $4 AND lock_token = $5
+       RETURNING status`,
+      [status, errorMsg, nextRunAt, taskId, lockToken]
     );
-    return true;
+    if (r.rows[0]?.status === 'pending') wakeQueue('ml');
+    return r.rows.length > 0;
   } catch (e) {
     console.error('updateMlTaskStatus:', e.message);
     return false;
@@ -1852,7 +1845,7 @@ export async function retryMlTask(taskId) {
     const r = await p.query(
       `UPDATE ml_pending_tasks
        SET status = 'pending', attempts = 0, last_error = NULL, next_run_at = NOW(),
-           locked_at = NULL, updated_at = NOW()
+           locked_at = NULL, lock_token = NULL, updated_at = NOW()
        WHERE id = $1
          AND (status = 'failed'
               OR (status = 'processing' AND locked_at IS NOT NULL
@@ -1868,6 +1861,42 @@ export async function retryMlTask(taskId) {
   }
 }
 
+const DELETED_TASK_REASON = 'Se borró de la Cola ML sin aplicarse';
+/** Tareas borradas a mano: quien esperaba su resultado tiene que ver que no se aplicó, no "no existe". */
+const deletedTaskIds = new Set();
+
+/**
+ * Borra una tarea de la cola para no reintentarla más. No toca nada en ML ni en TN.
+ *
+ * Solo lo que no está corriendo: ni en este proceso (`isTaskRunning`) ni, según el lock, en otro. El
+ * lock se mira también en las 'pending': volver a encolar una tarea que está corriendo la deja
+ * 'pending' con su lock puesto, y el worker todavía puede escribir en ML. Si la tarea era de un "Aplicar" de Precios, esa fila queda como
+ * fallida: sin la tarea, su estado se leería "en cola" para siempre (APPLY_ITEM_STATUS_SQL).
+ */
+export async function deleteMlTask(taskId) {
+  const p = getPool();
+  if (!p || isTaskRunning(taskId)) return false;
+  const r = await p.query(
+    `WITH gone AS (
+       DELETE FROM ml_pending_tasks
+       WHERE id = $1
+         AND ((status IN ('failed', 'pending') AND locked_at IS NULL)
+              OR (status IN ('failed', 'pending', 'processing')
+                  AND locked_at < NOW() - ($2::int * INTERVAL '1 millisecond')))
+       RETURNING id
+     ), marked AS (
+       UPDATE price_apply_items
+       SET status = 'failed', reason = '${DELETED_TASK_REASON}', updated_at = NOW()
+       WHERE channel = 'ml' AND status = 'queued' AND ml_task_id IN (SELECT id FROM gone)
+     )
+     SELECT id FROM gone`,
+    [taskId, MLTASK_STALE_LOCK_MS]
+  );
+  if (r.rows.length === 0) return false;
+  deletedTaskIds.add(String(taskId));
+  return true;
+}
+
 /** Estado puntual de una tarea (cualquier status, incluido done). */
 export async function getMlTaskStatus(taskId) {
   const p = getPool();
@@ -1878,6 +1907,9 @@ export async function getMlTaskStatus(taskId) {
        FROM ml_pending_tasks WHERE id = $1`,
       [taskId]
     );
+    if (!r.rows[0] && deletedTaskIds.has(String(taskId))) {
+      return { id: Number(taskId), status: 'failed', lastError: DELETED_TASK_REASON, attempts: 5 };
+    }
     return r.rows[0] ?? null;
   } catch (e) {
     console.error('getMlTaskStatus:', e.message);
@@ -1919,7 +1951,7 @@ export async function getPricingSettings() {
               free_shipping_threshold AS "freeShippingThreshold", card_multiplier AS "cardMultiplier",
               round_step AS "roundStep", default_margin_pct AS "defaultMarginPct",
               default_discount_1 AS "defaultDiscount1", default_discount_2 AS "defaultDiscount2",
-              full_settings AS "fullSettings", updated_at AS "updatedAt"
+              updated_at AS "updatedAt"
        FROM pricing_settings WHERE id = 1`
     );
     const row = r.rows[0];
@@ -1939,7 +1971,6 @@ export async function getPricingSettings() {
       defaultMarginPct: num(row.defaultMarginPct),
       defaultDiscount1: num(row.defaultDiscount1),
       defaultDiscount2: num(row.defaultDiscount2),
-      fullSettings: row.fullSettings ?? null,
       updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
       tiers: tiersRes.rows.map((t) => ({
         maxPrice: t.maxPrice == null ? Infinity : Number(t.maxPrice),
@@ -1969,10 +2000,6 @@ export async function savePricingSettings(patch = {}) {
       vals.push(Number(patch[key]));
       sets.push(`${col} = $${vals.length}`);
     }
-  }
-  if (patch.fullSettings && typeof patch.fullSettings === 'object') {
-    vals.push(JSON.stringify(patch.fullSettings));
-    sets.push(`full_settings = $${vals.length}::jsonb`);
   }
   if (sets.length === 0) return true;
   try {
@@ -2211,12 +2238,14 @@ export async function getPriceHistoryBySku(sku, limit = 50, offset = 0) {
 /**
  * Estado efectivo de una fila: TN guarda el suyo; ML queda 'queued' y se resuelve con su tarea de
  * la cola — 'ok' cuando terminó, 'retrying' mientras la cola la sigue reintentando sola y 'failed'
- * recién cuando agotó los intentos (los mismos 5 que mira claimNextMlTask).
+ * recién cuando agotó los intentos (los mismos 5 que mira claimNextMlTask). Las tareas terminadas no se
+ * purgan: si la tarea no está es que se borró de la cola, también si fue antes de registrar el "Aplicar".
  */
 const APPLY_ITEM_STATUS_SQL = `
   CASE
     WHEN i.channel = 'ml' AND i.status = 'queued' THEN
       CASE
+        WHEN t.id IS NULL THEN 'failed'
         WHEN t.status = 'done' THEN 'ok'
         WHEN t.status = 'failed' AND t.attempts >= 5 THEN 'failed'
         WHEN t.status = 'failed' THEN 'retrying'
@@ -2329,7 +2358,9 @@ export async function getPriceApplyItems(runId) {
   try {
     const r = await p.query(
       `SELECT i.id, i.sku, i.channel, ${APPLY_ITEM_STATUS_SQL} AS status, i.price,
-              CASE WHEN i.channel = 'ml' AND i.status = 'queued' THEN t.last_error ELSE i.reason END AS reason,
+              CASE WHEN i.channel = 'ml' AND i.status = 'queued' AND t.id IS NULL THEN '${DELETED_TASK_REASON}'
+                   WHEN i.channel = 'ml' AND i.status = 'queued' THEN t.last_error
+                   ELSE i.reason END AS reason,
               i.product_label AS "productLabel", i.ml_task_id AS "mlTaskId", t.attempts AS "mlAttempts",
               i.item_id AS "itemId", i.variation_id AS "variationId",
               i.tn_product_id AS "tnProductId", i.tn_variant_id AS "tnVariantId",
@@ -5129,156 +5160,4 @@ export async function listActivePublicationEdits() {
     console.error('listActivePublicationEdits:', e.message);
     return {};
   }
-}
-
-/**
- * Ventas de los últimos `days` días de un conjunto de SKUs, para sugerir el reparto de stock al
- * pasar una publi a Full (services/mlFullSetup.js). Devuelve
- * `{ ml: [{ sku, itemId, variationId, qty }], tn: Map<sku, qty> }`.
- * - ML sale de `ml_sales_items` (las facturadas; canceladas y devueltas no cuentan).
- * - TN sale de `sync_audit` (`channel_sale = 'tiendanube'`, origen venta). Una venta deja más de
- *   una fila (el espejo en ML y el lado TN), así que se toma una por orden + SKU.
- */
-export async function getRecentSalesBySku(skus, days = 30) {
-  const p = getPool();
-  const out = { ml: [], tn: new Map() };
-  const list = [...new Set((skus || []).filter(Boolean))];
-  if (!p || !list.length) return out;
-  try {
-    const ml = await p.query(
-      `SELECT i.sku, i.item_id, i.variation_id, SUM(i.quantity)::int AS qty
-       FROM ml_sales_items i JOIN ml_sales_orders o ON o.order_id = i.order_id
-       WHERE i.sku = ANY($1) AND o.date_created >= NOW() - ($2::int * INTERVAL '1 day')
-         AND o.computed_status = 'facturada'
-       GROUP BY i.sku, i.item_id, i.variation_id`,
-      [list, days]
-    );
-    out.ml = ml.rows.map((r) => ({ sku: r.sku, itemId: r.item_id, variationId: r.variation_id || null, qty: Number(r.qty) || 0 }));
-    const tn = await p.query(
-      `SELECT sku, SUM(qty)::int AS qty FROM (
-         SELECT sku, order_id, MAX(quantity) AS qty FROM sync_audit
-         WHERE channel_sale = 'tiendanube' AND COALESCE(source, 'venta') = 'venta'
-           AND sku = ANY($1) AND created_at >= NOW() - ($2::int * INTERVAL '1 day')
-         GROUP BY sku, order_id
-       ) t GROUP BY sku`,
-      [list, days]
-    );
-    for (const r of tn.rows) out.tn.set(r.sku, Number(r.qty) || 0);
-  } catch (e) {
-    console.error('getRecentSalesBySku:', e.message);
-  }
-  return out;
-}
-
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Envíos Full por opción de venta (`ml_full_plans`). Ver lib/mlFull.js y services/mlFullPlans.js.
-// ─────────────────────────────────────────────────────────────────────────────
-
-function mapFullPlan(r) {
-  if (!r) return null;
-  const iso = (d) => (d ? new Date(d).toISOString() : null);
-  return {
-    id: r.id,
-    groupKey: r.group_key,
-    sku: r.sku,
-    upId: r.up_id,
-    fullItemId: r.full_item_id,
-    normalItemId: r.normal_item_id,
-    units: r.units,
-    status: r.status,
-    sentUnits: r.sent_units,
-    sentAt: iso(r.sent_at),
-    activeAt: iso(r.active_at),
-    needsConfirm: !!r.needs_confirm,
-    fullPrice: r.full_price != null ? Number(r.full_price) : null,
-    priceAppliedAt: iso(r.price_applied_at),
-    actor: r.actor,
-    createdAt: iso(r.created_at),
-    updatedAt: iso(r.updated_at),
-  };
-}
-
-/**
- * Crea o actualiza el plan abierto del SKU (idempotente: reintentar el asistente no duplica).
- * Un plan ya `sent` solo actualiza los ids; las unidades de uno enviado no se cambian acá.
- */
-export async function upsertFullPlan({ groupKey, sku, upId, fullItemId, normalItemId, units, actor = null, fullPrice = null }) {
-  const p = getPool();
-  if (!p) throw new Error('Sin base de datos');
-  const r = await p.query(
-    `INSERT INTO ml_full_plans (group_key, sku, up_id, full_item_id, normal_item_id, units, actor, full_price)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     ON CONFLICT (sku) WHERE status IN ('planned', 'sent') DO UPDATE SET
-       group_key = EXCLUDED.group_key,
-       up_id = COALESCE(EXCLUDED.up_id, ml_full_plans.up_id),
-       full_item_id = COALESCE(EXCLUDED.full_item_id, ml_full_plans.full_item_id),
-       normal_item_id = COALESCE(EXCLUDED.normal_item_id, ml_full_plans.normal_item_id),
-       units = CASE WHEN ml_full_plans.status = 'planned' THEN EXCLUDED.units ELSE ml_full_plans.units END,
-       full_price = COALESCE(EXCLUDED.full_price, ml_full_plans.full_price),
-       updated_at = NOW()
-     RETURNING *`,
-    [groupKey ?? null, sku, upId ?? null, fullItemId ?? null, normalItemId ?? null, Math.max(0, Math.floor(Number(units) || 0)), actor, Number(fullPrice) > 0 ? Number(fullPrice) : null]
-  );
-  return mapFullPlan(r.rows[0]);
-}
-
-/** Planes de Full. `open` = solo planned/sent (más los activos de los últimos `recentActiveDays`); `skus` filtra. */
-export async function listFullPlans({ open = false, skus = null, recentActiveDays = 0 } = {}) {
-  const p = getPool();
-  if (!p) return [];
-  const where = [];
-  const params = [];
-  if (open && recentActiveDays > 0) {
-    params.push(String(recentActiveDays));
-    where.push(`(status IN ('planned', 'sent') OR (status = 'active' AND active_at > NOW() - ($${params.length} || ' days')::interval))`);
-  } else if (open) {
-    where.push(`status IN ('planned', 'sent')`);
-  }
-  if (Array.isArray(skus)) {
-    if (!skus.length) return [];
-    params.push(skus);
-    where.push(`sku = ANY($${params.length})`);
-  }
-  const r = await p.query(
-    `SELECT * FROM ml_full_plans ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, id DESC`,
-    params
-  );
-  return r.rows.map(mapFullPlan);
-}
-
-export async function getFullPlan(id) {
-  const p = getPool();
-  if (!p) return null;
-  const r = await p.query(`SELECT * FROM ml_full_plans WHERE id = $1`, [id]);
-  return mapFullPlan(r.rows[0]);
-}
-
-const FULL_PLAN_FIELDS = {
-  units: 'units', status: 'status', sentUnits: 'sent_units', sentAt: 'sent_at', activeAt: 'active_at',
-  needsConfirm: 'needs_confirm', fullPrice: 'full_price', priceAppliedAt: 'price_applied_at', fullItemId: 'full_item_id', normalItemId: 'normal_item_id', upId: 'up_id',
-};
-
-/**
- * Cambia campos del plan. `onlyStatus` (array) = solo si está en alguno de esos estados (evita
- * pisar un cambio concurrente). Devuelve el plan actualizado o null si no cambió nada.
- */
-export async function updateFullPlan(id, fields, { onlyStatus = null } = {}) {
-  const p = getPool();
-  if (!p) throw new Error('Sin base de datos');
-  const sets = [];
-  const params = [id];
-  for (const [k, col] of Object.entries(FULL_PLAN_FIELDS)) {
-    if (!(k in fields)) continue;
-    params.push(fields[k]);
-    sets.push(`${col} = $${params.length}`);
-  }
-  if (!sets.length) return getFullPlan(id);
-  let where = 'id = $1';
-  if (onlyStatus?.length) {
-    params.push(onlyStatus);
-    where += ` AND status = ANY($${params.length})`;
-  }
-  const r = await p.query(`UPDATE ml_full_plans SET ${sets.join(', ')}, updated_at = NOW() WHERE ${where} RETURNING *`, params);
-  return mapFullPlan(r.rows[0]);
 }

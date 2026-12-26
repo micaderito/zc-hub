@@ -217,12 +217,27 @@
       <dt>Actualizada</dt><dd>{{ formatDate(task.updatedAt) }}</dd>
     </dl>
     @if (sheetError(); as err) { <p class="sp-muted err">{{ err }}</p> }
-    @if (canRetryTask(task) && session.isAdmin()) {
-      <div class="sp-btns">
-        <button type="button" class="sp-btn pri" (click)="retryTask(task)" [disabled]="retryingTaskId() === task.id">
-          <i class="ti ti-refresh" aria-hidden="true"></i> {{ retryingTaskId() === task.id ? 'Reintentando…' : 'Reintentar' }}
-        </button>
-      </div>
+    @if (session.isAdmin()) {
+      @if (confirmDelete()) {
+        <p class="sp-muted">Se saca de la cola sin aplicarla. No cambia nada en Mercado Libre ni en Tienda Nube.</p>
+        <div class="sp-btns">
+          <button type="button" class="sp-btn" (click)="confirmDelete.set(false)" [disabled]="deletingTaskId() === task.id">Volver</button>
+          <button type="button" class="sp-btn danger" (click)="deleteTask(task)" [disabled]="deletingTaskId() === task.id">
+            <i class="ti ti-trash" aria-hidden="true"></i> {{ deletingTaskId() === task.id ? 'Borrando…' : 'Sí, borrar' }}
+          </button>
+        </div>
+      } @else if (canDeleteTask(task)) {
+        <div class="sp-btns">
+          <button type="button" class="sp-btn danger" (click)="confirmDelete.set(true)">
+            <i class="ti ti-trash" aria-hidden="true"></i> Borrar
+          </button>
+          @if (canRetryTask(task)) {
+            <button type="button" class="sp-btn pri" (click)="retryTask(task)" [disabled]="retryingTaskId() === task.id">
+              <i class="ti ti-refresh" aria-hidden="true"></i> {{ retryingTaskId() === task.id ? 'Reintentando…' : 'Reintentar' }}
+            </button>
+          }
+        </div>
+      }
     }
   </zc-bottom-sheet>
 }

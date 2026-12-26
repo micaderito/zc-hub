@@ -341,3 +341,19 @@ test('checkRemoteChanges con ops: el stock que se movió solo avisa si el guarda
   state.items.MLA1 = { ...item, available_quantity: 4 };
   assert.deepEqual(await checkRemoteChanges(refs, { ops: descOp }), []);
 });
+
+test('importHubProduct: con una publicación en Full en el grupo, su variante de TN queda afuera de la edición', async () => {
+  const { item, tnProducts } = legacyFixture();
+  state.catalog = {
+    mlRows: [
+      { itemId: 'MLA1', variationId: '11', sku: 'RIV-ROJ', stock: 3, upId: 'U1', format: 'up' },
+      { itemId: 'MLA9', variationId: null, sku: 'RIV-AZU', stock: 20, upId: 'U1', format: 'up', fulfillment: true },
+    ],
+    tnRows: [{ productId: 1, variantId: 1001, sku: 'RIV-ROJ', stock: 5 }, { productId: 2, variantId: 1002, sku: 'RIV-AZU', stock: 8 }],
+  };
+  state.items.MLA1 = { ...item, variations: item.variations.slice(0, 1) };
+  state.products = { 1: tnProducts[0], 2: tnProducts[1] };
+  const r = await importHubProduct('ml:MLA1');
+  assert.deepEqual(r.draft.variants.map((v) => v.sku), ['RIV-ROJ']);
+  assert.deepEqual(r.refs.tn.products.map((p) => p.productId), [1]);
+});

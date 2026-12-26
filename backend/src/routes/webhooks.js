@@ -6,16 +6,15 @@ import { getAnalysis, refreshMlItemInSnapshot, refreshTnProductInSnapshot } from
 import { tryClaimOrderProcessing, hasOrderProcessingClaimed, releaseOrderProcessingClaim, hasDatabase, hasPendingReturnForOrder } from '../db.js';
 import {
   onMercadoLibreOrderPaid,
-  isFullMlOrderLine,
   onMercadoLibreOrderCancelled,
   onTiendaNubeOrderPaid,
   onTiendaNubeOrderCancelled,
-  planMlCancellationMirror
+  planMlCancellationMirror,
+  isOrderLogisticKnown
 } from '../services/syncService.js';
 import { processClaimToPendingReturns, insertPendingReturnsForOrder } from './sync.js';
 import { isSafeToAutoRestore, getShipmentIdFromOrder } from '../lib/mlShipmentState.js';
 import { needsManualReview } from '../lib/mlCancelReason.js';
-import { mlOrderIsFulfillment } from '../lib/mlFull.js';
 import { upsertSaleFromOrder } from '../services/salesService.js';
 
 export const webhookRoutes = Router();
@@ -185,12 +184,6 @@ async function processMlOrderPayload(order, orderId, attempt = 0) {
       console.log('[Webhook ML] Orden %s cancelada pero nunca se descontó stock, no se restaura.', effectiveOrderId);
       return;
     }
-    // Venta de una publi Full: ML repone en su publicación o en su depósito, y TN nunca se
-    // descontó por ella. No hay nada que restaurar ni devolución que confirmar.
-    if (mlOrderIsFulfillment(order) || (items.length > 0 && items.every(isFullMlOrderLine))) {
-      console.log('[Webhook ML] Orden %s cancelada es de una publi Full: no se toca TN.', effectiveOrderId);
-      return;
-    }
     // Verificar si hay una devolución pendiente en DB (caso normal: claims webhook llegó primero).
     // Se chequea también por pack porque el alta manual guarda el pack como nro de venta.
     const packId = order.pack_id != null ? String(order.pack_id) : null;
@@ -342,6 +335,17 @@ async function processMlOrderPayload(order, orderId, attempt = 0) {
     if (statusDetail && statusDetail.includes('cancel')) return;
     if (await hasOrderProcessingClaimed('mercadolibre', effectiveOrderId, 'restore')) return;
     if (!orderPaidRecently(order)) return;
+    if (await hasOrderProcessingClaimed('mercadolibre', effectiveOrderId, 'deduct')) return;
+    // Sin saber si la despacha Full no se descuenta ni se marca: se reintenta. Agotados los reintentos
+    // decide la foto del catálogo (isFullSale), para no perder el descuento de una venta normal.
+    if (attempt < SHIPMENT_LOOKUP_MAX_ATTEMPTS && !(await isOrderLogisticKnown(order))) {
+      enqueuePendingMlOrder(effectiveOrderId, Date.now(), attempt + 1);
+      console.log(
+        '[Webhook ML] Orden %s paga: no se pudo consultar el envío. Reintento %s/%s en 1 min, sin tocar stock todavía.',
+        effectiveOrderId, attempt + 1, SHIPMENT_LOOKUP_MAX_ATTEMPTS
+      );
+      return;
+    }
     const claimed = await tryClaimOrderProcessing('mercadolibre', effectiveOrderId, 'deduct');
     if (!claimed) return;
     const results = await onMercadoLibreOrderPaid(items, effectiveOrderId, order);

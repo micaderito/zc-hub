@@ -3,7 +3,6 @@ import { of, throwError, Subject } from 'rxjs';
 import { provideRouter, Router } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
 import { AlertsService } from '../../core/services/alerts.service';
-import { HubProductsService } from '../../core/services/hub-products.service';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideTanStackQuery, QueryClient } from '@tanstack/angular-query-experimental';
 import { PrecioStockComponent } from './precio-stock.component';
@@ -199,102 +198,30 @@ describe('PrecioStockComponent', () => {
     fixture.detectChanges();
   }
 
-  describe('publi Full', () => {
-    it('muestra el chip "Full N" en el par y abre "Repartir stock con Full"', async () => {
-      const hub = jasmine.createSpyObj('HubProductsService', ['listFullReserves', 'splitFull']);
-      hub.listFullReserves.and.resolveTo({ reserves: [{
-        key: 'ml:MLA9', productName: 'Repuesto', sku: 'SKU2', fullSku: 'SKU2-FULL', name: null, mlMarked: true,
-        full: { itemId: 'MLA9', variationId: null, stock: 12 },
-        normal: { itemId: 'MLA2', variationId: 'V1', stock: 5 },
-        tn: { productId: 2, variantId: 22, stock: 3 },
-      }] });
-      TestBed.overrideProvider(HubProductsService, { useValue: hub });
-      await createAndLoad();
-      await fixture.whenStable();
-      fixture.detectChanges();
-      const chip = (fixture.nativeElement as HTMLElement).querySelector('.full-chip') as HTMLButtonElement | null;
-      expect(chip?.textContent).toContain('Full 12');
-      chip!.click();
-      fixture.detectChanges();
-      expect(component.fullSplit()?.key).toBe('ml:MLA9');
-      expect((fixture.nativeElement as HTMLElement).querySelector('zc-full-split-dialog')).not.toBeNull();
-      component.onFullSplitDone('Listo.');
-      expect(component.fullSplit()).toBeNull();
-      expect(component.fullNotice()).toContain('Listo.');
+  describe('par en Envíos Full', () => {
+    async function mountFull() {
+      const a = buildAnalysis();
+      a.matched[1] = { ...a.matched[1], full: true };
+      await createAndLoad(a);
+      return component.analysis()!.matched[1];
+    }
+
+    it('muestra el chip Full y no lo marca como stock distinto', async () => {
+      await mountFull();
+      const chip = (fixture.nativeElement as HTMLElement).querySelector('.full-chip');
+      expect(chip?.textContent).toContain('Full 5');
+      expect(chip!.closest('zc-pair-card')!.textContent).not.toContain('Stock distinto');
     });
 
-    it('al repartir, olvida el stock fijado por un "Sincronizar" anterior y pide las tareas de la cola', async () => {
-      const hub = jasmine.createSpyObj('HubProductsService', ['listFullReserves', 'splitFull']);
-      hub.listFullReserves.and.resolveTo({ reserves: [{
-        key: 'ml:MLA9', productName: 'Repuesto', sku: 'SKU2', fullSku: 'SKU2-FULL', name: null, mlMarked: false,
-        full: { itemId: 'MLA9', variationId: null, stock: 12 },
-        normal: { itemId: 'MLA2', variationId: 'V1', stock: 5 },
-        tn: { productId: 2, variantId: 22, stock: 3 },
-      }] });
-      TestBed.overrideProvider(HubProductsService, { useValue: hub });
-      await createAndLoad();
-      await fixture.whenStable();
-      const pair = component.analysis()!.matched.find((p) => p.sku === 'SKU2' || p.ml.sku === 'SKU2')!;
-      component.pairPrices.set(getPairId(pair), { priceML: 50, priceTN: 50, syncStock: 9 });
+    it('guardar el stock escribe solo TN y no cambia el de ML', async () => {
+      const pair = await mountFull();
+      expect(component.getPairPrices(pair).syncStock).toBe(3, 'arranca en el de TN');
+      component.getPairPrices(pair).syncStock = 9;
       component.syncStock(pair);
-      expect(component.getDisplayStock(pair, 'ml')).toBe(9);
-
-      conflictsSpy.getActiveTasks.calls.reset();
-      component.openFullSplit(pair);
-      component.onFullSplitDone('Listo.');
-      expect(component.getDisplayStock(pair, 'ml')).toBe(5, 'vuelve a la foto del catálogo');
-      expect(conflictsSpy.getActiveTasks).toHaveBeenCalled();
-    });
-
-    it('al repartir, muestra lo guardado (Full y los dos canales) hasta que el catálogo lo confirma', async () => {
-      const reserve = (full: number, shared: number, tn: number) => ({
-        key: 'ml:MLA9', productName: 'Repuesto', sku: 'SKU2', fullSku: 'SKU2-FULL', name: null, mlMarked: false,
-        full: { itemId: 'MLA9', variationId: null, stock: full },
-        normal: { itemId: 'MLA2', variationId: 'V1', stock: shared },
-        tn: { productId: 2, variantId: 22, stock: tn },
-      });
-      const hub = jasmine.createSpyObj('HubProductsService', ['listFullReserves', 'splitFull']);
-      hub.listFullReserves.and.resolveTo({ reserves: [reserve(12, 5, 3)] });
-      TestBed.overrideProvider(HubProductsService, { useValue: hub });
-      await createAndLoad();
-      await fixture.whenStable();
-      const pair = component.analysis()!.matched.find((p) => p.sku === 'SKU2' || p.ml.sku === 'SKU2')!;
-
-      // TN ya cambió (4) y ML todavía no: sin el reparto esperado se vería "Stock distinto" y Full 12.
-      const after = buildAnalysis();
-      const p2 = after.matched.find((p) => p.sku === 'SKU2' || p.ml.sku === 'SKU2')!;
-      p2.tn.stock = 4;
-      conflictsSpy.getAnalysisPromise.and.returnValue(Promise.resolve(after));
-      hub.listFullReserves.and.resolveTo({ reserves: [reserve(12, 5, 4)] });
-      component.onFullSplitApplied([{ sku: 'SKU2', full: 8, shared: 4 }]);
-      component.onFullSplitDone('Listo.');
-      for (let i = 0; i < 5; i++) {
-        await new Promise((r) => setTimeout(r, 20));
-        fixture.detectChanges();
-        await fixture.whenStable();
-      }
-      expect(component.analysis()!.matched.find((p) => p.sku === 'SKU2' || p.ml.sku === 'SKU2')!.tn.stock).toBe(4, 'el catálogo ya trae TN');
-      expect(component.getDisplayStock(pair, 'ml')).toBe(4);
-      expect(component.getDisplayStock(pair, 'tn')).toBe(4);
-      expect(component.getPairFull(pair)?.full.stock).toBe(8);
-      expect(component.fullExpected().has('SKU2')).toBeTrue();
-
-      // ML aplicó las dos publis: el catálogo lo confirma y se suelta.
-      const applied = buildAnalysis();
-      const p3 = applied.matched.find((p) => p.sku === 'SKU2' || p.ml.sku === 'SKU2')!;
-      p3.ml.stock = 4;
-      p3.tn.stock = 4;
-      conflictsSpy.getAnalysisPromise.and.returnValue(Promise.resolve(applied));
-      hub.listFullReserves.and.resolveTo({ reserves: [reserve(8, 4, 4)] });
-      component.onFullSplitDone('Listo.');
-      for (let i = 0; i < 5; i++) {
-        await new Promise((r) => setTimeout(r, 20));
-        fixture.detectChanges();
-        await fixture.whenStable();
-      }
-      expect(component.fullExpected().has('SKU2')).toBeFalse();
-      expect(component.getPairFull(pair)?.full.stock).toBe(8);
-      fixture.destroy();
+      const sent = conflictsSpy.updatePricesAndStock.calls.mostRecent().args[0];
+      expect([sent.stockML, sent.stockTN]).toEqual([undefined, 9]);
+      expect(component.getDisplayStock(pair, 'ml')).toBe(5);
+      expect(component.getDisplayStock(pair, 'tn')).toBe(9);
     });
   });
 
@@ -1079,6 +1006,17 @@ describe('PrecioStockComponent', () => {
       // Arranca en el stock de ML (5) y se le sumó uno.
       expect(conflictsSpy.updatePricesAndStock).toHaveBeenCalledWith(jasmine.objectContaining({ stockML: 6, stockTN: 6, itemId: 'MLA2' }));
       expect(el().querySelector('zc-pair-sheet')).toBeNull();
+    });
+
+    it('con varias publicaciones en Full, la fila y la hoja muestran el total', async () => {
+      const a = buildAnalysis();
+      a.matched[1] = { ...a.matched[1], full: true, fullStock: 7 };
+      await createAndLoad(a);
+      const row = el().querySelectorAll('zc-pair-row')[1];
+      expect(row.textContent).toContain('Full 7');
+      (row.querySelector('.pr-main') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(el().querySelector('zc-pair-sheet')!.textContent).toContain('En Envíos Full: 7 u.');
     });
 
     it('desde la hoja se abre el historial (y la hoja se cierra)', async () => {

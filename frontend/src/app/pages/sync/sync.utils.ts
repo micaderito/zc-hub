@@ -46,6 +46,11 @@ export function canRetryTask(task: PendingMlTask): boolean {
   return task.status === 'failed' || task.stuck === true;
 }
 
+/** Se puede borrar de la cola: todo menos la que está corriendo en este momento. */
+export function canDeleteTask(task: PendingMlTask): boolean {
+  return task.status !== 'processing' || task.stuck === true;
+}
+
 export function taskKindLabel(kind: PendingMlTask['kind']): string {
   switch (kind) {
     case 'stock_ml': return 'Stock ML';

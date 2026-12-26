@@ -48,6 +48,20 @@ export function stockTaskKeys(tasks: ActiveMlTask[]): Set<string> {
   );
 }
 
+/**
+ * Par ML–TN de un mismo SKU. `full`: la publicación de ML está en Envíos Full, así que su stock es el
+ * del depósito de ML — no se compara con TN ni se puede cambiar desde el hub. `fullStock`: el par es con
+ * la publicación normal (sincroniza como siempre), pero el SKU además tiene esas unidades en Full;
+ * con `full`, viene solo si hay varias publicaciones en Full y es la suma de todas.
+ */
+export interface ProductPair {
+  ml: MlRow;
+  tn: TnRow;
+  sku?: string;
+  full?: boolean;
+  fullStock?: number;
+}
+
 export interface MlRow {
   type: 'ml';
   itemId: string;
@@ -102,7 +116,7 @@ export interface ConflictAnalysis {
     resolved: number;
   };
   /** Pares con mismo SKU en ambos; los del mapeo pueden tener sku aunque ML aún no lo muestre */
-  matched: { ml: MlRow; tn: TnRow; sku?: string }[];
+  matched: ProductPair[];
   onlyML: MlRow[];
   onlyTN: TnRow[];
   noSkuML: MlRow[];
@@ -212,14 +226,17 @@ export class ConflictsService {
     const target = prev.matched.find((pair) => getPairId(pair) === pairId);
     if (!target) return;
 
-    const oldMl = target.ml.stock ?? 0;
     const oldTn = target.tn.stock ?? 0;
+    const oldMl = target.full ? oldTn : (target.ml.stock ?? 0);
+    // En Full el stock de ML es el de su depósito: lo que se cambia acá es solo TN, y para los conteos
+    // vale TN (mismo criterio que `ownStock` en backend/src/routes/conflicts.js).
+    const full = target.full === true;
     const newMl = updates.stock !== undefined ? updates.stock : oldMl;
     const newTn = updates.stock !== undefined ? updates.stock : oldTn;
 
     let matched = prev.matched.map((pair) => {
       if (getPairId(pair) !== pairId) return pair;
-      const ml = updates.stock !== undefined ? { ...pair.ml, stock: updates.stock } : pair.ml;
+      const ml = updates.stock !== undefined && !full ? { ...pair.ml, stock: updates.stock } : pair.ml;
       const tn = updates.stock !== undefined ? { ...pair.tn, stock: updates.stock } : pair.tn;
       const ml2 = updates.priceML !== undefined ? { ...ml, price: updates.priceML } : ml;
       const tn2 = updates.priceTN !== undefined ? { ...tn, price: updates.priceTN } : tn;

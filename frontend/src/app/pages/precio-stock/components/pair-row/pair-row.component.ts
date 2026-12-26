@@ -1,9 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
-import { MlRow, TnRow } from '../../../../core/services/conflicts.service';
+import { MlRow, ProductPair, TnRow } from '../../../../core/services/conflicts.service';
 import { ProductThumbComponent } from '../../../../shared/components/product-thumb/product-thumb.component';
-import { FullPlanInfo } from '../../../../core/services/hub-products.service';
 
-export type PairRowState = 'same' | 'diff' | 'out' | 'busy';
+export type PairRowState = 'same' | 'diff' | 'out' | 'busy' | 'full';
 
 /** Nombre del producto sin la variante (la variante va en la línea de abajo). */
 export function pairTitle(pair: { ml: MlRow; tn: TnRow }): string {
@@ -39,8 +38,8 @@ export function pairVariant(pair: { ml: MlRow; tn: TnRow }): string | null {
             @if (variant()) { <span>{{ variant() }}</span> · }<span class="pr-sku">{{ sku() || 'sin SKU' }}</span>
             @if (packName()) { <span class="zc-badge busy pr-pack"><i class="ti ti-box" aria-hidden="true"></i>{{ packName() }}</span> }
             @if (depositoStock() > 0) { <span class="zc-badge pr-pack pr-dep" [title]="depositoStock() + ' u. en el depósito Marañón'"><i class="ti ti-building-warehouse" aria-hidden="true"></i>{{ depositoStock() }}</span> }
-            @if (fullPlan(); as fp) { <span class="zc-badge pr-pack pr-dep" [title]="fp.title"><i class="ti ti-truck" aria-hidden="true"></i>{{ fp.label }}</span> }
-            @if (fullStock() != null) { <span class="zc-badge pr-pack pr-dep" [title]="'Publi Full: ' + fullStock() + ' u. propias'"><i class="ti ti-truck" aria-hidden="true"></i>Full {{ fullStock() }}</span> }
+            @if (pair().full) { <span class="zc-badge pr-pack pr-dep" title="Está en Envíos Full: el stock de ML no se sincroniza"><i class="ti ti-truck" aria-hidden="true"></i>Full {{ pair().fullStock ?? stockML() }}</span> }
+            @else if (pair().fullStock !== undefined) { <span class="zc-badge pr-pack pr-dep" title="Además tiene unidades en Envíos Full, en otra publicación"><i class="ti ti-truck" aria-hidden="true"></i>Full {{ pair().fullStock }}</span> }
           </span>
           <span class="pr-prices"><span class="stock-dot ml"></span>{{ money(priceML()) }} · <span class="stock-dot tn"></span>{{ money(priceTN()) }}</span>
           @if (error()) { <span class="pr-err"><i class="ti ti-alert-circle" aria-hidden="true"></i> {{ error() }}</span> }
@@ -52,6 +51,9 @@ export function pairVariant(pair: { ml: MlRow; tn: TnRow }): string | null {
           } @else if (state() === 'busy') {
             <span class="pr-pair"><span><span class="stock-dot ml"></span><b>{{ stockML() }}</b></span><span><span class="stock-dot tn"></span><b>{{ stockTN() }}</b></span></span>
             <span class="zc-badge busy"><i class="ti ti-clock" aria-hidden="true"></i>{{ pending() ? 'guardando' : 'en cola' }}</span>
+          } @else if (state() === 'full') {
+            <span class="pr-pair"><span><span class="stock-dot ml"></span><b>{{ stockML() }}</b></span><span><span class="stock-dot tn"></span><b>{{ stockTN() }}</b></span></span>
+            <small>ML en Full</small>
           } @else {
             <span class="pr-one" [class.err]="state() === 'out'">{{ stockML() }}</span>
             <small>{{ state() === 'out' ? 'sin stock' : 'en los dos' }}</small>
@@ -62,14 +64,10 @@ export function pairVariant(pair: { ml: MlRow; tn: TnRow }): string | null {
   `,
 })
 export class PairRowComponent {
-  readonly pair = input.required<{ ml: MlRow; tn: TnRow; sku?: string }>();
+  readonly pair = input.required<ProductPair>();
   readonly packName = input<string | null>(null);
   /** Unidades en el depósito Marañón (0 = sin chip). */
   readonly depositoStock = input(0);
-  /** Stock propio de la publi Full del SKU (`null` = sin publi Full con reserva). */
-  readonly fullStock = input<number | null>(null);
-  /** Envío a Full por opción de venta: texto corto del chip y su explicación. */
-  readonly fullPlan = input<FullPlanInfo | null>(null);
   readonly stockML = input.required<number>();
   readonly stockTN = input.required<number>();
   readonly priceML = input<number>(0);
@@ -89,6 +87,7 @@ export class PairRowComponent {
 
   readonly state = computed<PairRowState>(() => {
     if (this.pending() || this.stockQueued()) return 'busy';
+    if (this.pair().full) return 'full';
     if (this.stockML() !== this.stockTN()) return 'diff';
     return this.stockML() <= 0 ? 'out' : 'same';
   });

@@ -251,50 +251,7 @@
   }
 }
 
-// Opciones de venta de Full, dentro de la columna de ML.
-.sale-opts {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.4rem;
-  margin-top: 0.15rem;
-}
-
-.sale-opt {
-  display: flex;
-  flex-direction: column;
-  gap: 0.1rem;
-  min-width: 0;
-  padding: 0.4rem 0.55rem;
-  border: 0.5px solid var(--border);
-  border-radius: var(--radius-sm);
-
-  b { font-size: 0.85rem; font-weight: 600; color: var(--text); }
-
-  &.is-full {
-    border-color: color-mix(in srgb, var(--brand) 40%, transparent);
-    background: color-mix(in srgb, var(--brand-bg) 60%, transparent);
-  }
-}
-
-.sale-opt-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  font-size: 0.68rem;
-  color: var(--text-2);
-
-  .ti { font-size: 0.78rem; color: var(--brand); }
-}
-
-.sale-opt-next { font-size: 0.68rem; color: var(--brand); }
-
-.sale-opt-note {
-  font-size: 0.68rem;
-  color: var(--text-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+.full-note { font-size: 0.68rem; color: var(--text-3); }
 
 // Columna de stock.
 .col-stock {
