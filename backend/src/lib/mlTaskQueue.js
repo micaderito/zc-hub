@@ -35,14 +35,15 @@ let workerTimer = null;
 const FULL_STOCK_ERROR = 'La publicación está en Full: su stock lo maneja Mercado Libre';
 
 export async function processTask(task) {
-  const { id, kind, itemId, variationId, targetQty, targetSku, targetPrice, attempts } = task;
+  const { id, kind, itemId, variationId, targetQty, targetSku, targetPrice, attempts, lockToken } = task;
+  const finish = (status, errorMsg = null) => updateMlTaskStatus(id, status, errorMsg, lockToken);
   const ctx = task.contextJson ? JSON.parse(task.contextJson) : null;
 
   // Latido: mientras la tarea corre refrescamos su lock. Así un `locked_at` viejo significa
   // "el proceso se murió" y no "la tarea tarda", y claimNextMlTask puede recuperarla sin riesgo
   // de pisar una tarea viva (una tarea puede tardar minutos si ML está devolviendo 429).
   const heartbeat = setInterval(() => {
-    touchMlTaskLock(id).catch(e => console.error('[MLQueue] touchMlTaskLock:', e.message));
+    touchMlTaskLock(id, lockToken).catch(e => console.error('[MLQueue] touchMlTaskLock:', e.message));
   }, MLTASK_HEARTBEAT_MS);
   heartbeat.unref?.();
   markTaskRunning(id);
@@ -75,7 +76,7 @@ export async function processTask(task) {
       const ok = await ml.updateItemOrVariationStock(accessToken, itemId, vid, newQty);
       if (!ok) throw new Error('updateItemOrVariationStock devolvió false');
 
-      await updateMlTaskStatus(id, 'done');
+      await finish('done');
       await patchMlStock(itemId, vid ?? null, newQty).catch(e => console.error('[MLQueue] patchMlStock:', e.message));
       console.log(`[MLQueue] Tarea ${id} stock_ml: ${itemId} ${stockBefore} → ${newQty}`);
 
@@ -155,7 +156,7 @@ export async function processTask(task) {
       } else {
         console.log(`[MLQueue] Tarea ${id} stock_ml_set: ${itemId}${vid ? '/' + vid : ''} ya estaba en ${qty}, no se registra (no es un cambio).`);
       }
-      await updateMlTaskStatus(id, 'done');
+      await finish('done');
 
     } else if (kind === 'sku_ml') {
       const accessToken = await getMlToken();
@@ -164,7 +165,7 @@ export async function processTask(task) {
         ? await ml.updateVariationSku(accessToken, itemId, variationId, targetSku)
         : await ml.updateItemSku(accessToken, itemId, targetSku);
       if (!ok) throw new Error('updateSku ML devolvió false');
-      await updateMlTaskStatus(id, 'done');
+      await finish('done');
       await patchMlSku(itemId, variationId ?? null, targetSku).catch(e => console.error('[MLQueue] patchMlSku:', e.message));
       console.log(`[MLQueue] Tarea ${id} sku_ml: ${itemId} → ${targetSku}`);
 
@@ -195,7 +196,7 @@ export async function processTask(task) {
         forgetPriceWrite(echoKey);
         throw e;
       }
-      await updateMlTaskStatus(id, 'done');
+      await finish('done');
       // Precio aplicado en ML: parchamos el snapshot in-place (en ítems legacy ML aplica el mismo
       // precio a TODAS las variaciones del ítem, y patchMlPrice hace exactamente eso). La foto ya
       // puede estar al día por el webhook; esto la deja consistente igual.
@@ -255,7 +256,7 @@ export async function processTask(task) {
       // venta, y eso es justamente lo que el historial tiene que poder mostrar.
       if (!refreshed?.ok) throw new Error(`No se pudo leer el stock en ${c.channel}`);
 
-      await updateMlTaskStatus(id, 'done');
+      await finish('done');
       const attributed = await attributeStockChangeToSale({
         channel: c.channel,
         channelSale: c.channel,
@@ -278,7 +279,7 @@ export async function processTask(task) {
       if (!access_token) throw new Error('Sin token TN');
       const ok = await tn.updateVariantSku(access_token, store_id, itemId, variationId, targetSku);
       if (!ok) throw new Error('updateVariantSku TN devolvió false');
-      await updateMlTaskStatus(id, 'done');
+      await finish('done');
       await patchTnSku(itemId, variationId, targetSku).catch(e => console.error('[MLQueue] patchTnSku:', e.message));
       console.log(`[MLQueue] Tarea ${id} sku_tn: producto ${itemId} variante ${variationId} → ${targetSku}`);
 
@@ -288,7 +289,7 @@ export async function processTask(task) {
 
   } catch (e) {
     const msg = e?.message || String(e);
-    await updateMlTaskStatus(id, 'failed', msg);
+    await finish('failed', msg);
     console.warn(`[MLQueue] Tarea ${id} (${kind}) falló (intento ${attempts + 1}): ${msg}`);
   } finally {
     clearInterval(heartbeat);

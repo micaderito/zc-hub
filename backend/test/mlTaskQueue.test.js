@@ -39,7 +39,7 @@ before(async () => {
   mock.module('../src/db.js', {
     exports: {
       claimNextMlTask: async () => dbState.claimedTask,
-      updateMlTaskStatus: async (id, status, err) => { dbState.statusUpdates.push({ id, status, err }); return true; },
+      updateMlTaskStatus: async (id, status, err, lockToken) => { dbState.statusUpdates.push({ id, status, err }); dbState.closedWith = lockToken; return true; },
       hasDatabase: () => dbState.hasDb,
       touchMlTaskLock: async (id) => { dbState.heartbeats.push(id); return true; },
       MLTASK_HEARTBEAT_MS: 30_000,
@@ -134,7 +134,7 @@ beforeEach(() => {
 test('stock_ml: sin variación aplica el delta sobre available_quantity del ítem', async () => {
   mlState.item = { id: 'MLA1', available_quantity: 10, variations: [] };
   await mlTaskQueue.processTask({ id: 1, kind: 'stock_ml', itemId: 'MLA1', variationId: null, targetQty: -3, attempts: 0 });
-  assert.deepEqual(dbState.statusUpdates, [{ id: 1, status: 'done', err: undefined }]);
+  assert.deepEqual(dbState.statusUpdates, [{ id: 1, status: 'done', err: null }]);
 });
 
 test('stock_ml: con variación toma el stock de esa variación como base', async () => {
@@ -200,7 +200,7 @@ test('stock_ml_set: publicación en Full según la foto → falla sin escribir',
 
 test('stock_ml_set: fija el valor absoluto (no depende del stock previo) → done y parcha el snapshot', async () => {
   await mlTaskQueue.processTask({ id: 20, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 7, attempts: 0 });
-  assert.deepEqual(dbState.statusUpdates, [{ id: 20, status: 'done', err: undefined }]);
+  assert.deepEqual(dbState.statusUpdates, [{ id: 20, status: 'done', err: null }]);
   assert.ok(patchState.calls.some((c) => c[0] === 'patchMlStock' && c[1] === 'MLA1' && c[2] === null && c[3] === 7));
 });
 
@@ -223,7 +223,7 @@ test('stock_ml_set: parcha la foto y escribe el historial ANTES de marcar la tar
   await mlTaskQueue.processTask({ id: 35, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 4, attempts: 0 });
   assert.equal(patchState.statusesAtPatch, 0);
   assert.equal(dbState.statusesAtAudit, 0);
-  assert.deepEqual(dbState.statusUpdates, [{ id: 35, status: 'done', err: undefined }]);
+  assert.deepEqual(dbState.statusUpdates, [{ id: 35, status: 'done', err: null }]);
 });
 
 // ─── processTask: stock_ml_set → historial de cambios manuales ─────────────
@@ -620,4 +620,12 @@ test('mientras corre, la tarea figura en ejecución (no se puede borrar); al ter
   await mlTaskQueue.processTask({ id: 50, kind: 'stock_ml_set', itemId: 'MLA1', variationId: null, targetQty: 2, attempts: 0 });
   assert.equal(during, true);
   assert.equal(isTaskRunning(50), false);
+});
+
+test('processTask: cierra la tarea con el lock con el que la reclamó, salga bien o mal', async () => {
+  for (const kind of ['stock_ml', 'no_existe']) {
+    dbState.closedWith = null;
+    await mlTaskQueue.processTask({ id: 1, kind, itemId: 'MLA1', variationId: null, targetQty: -1, attempts: 0, lockToken: `tok-${kind}` });
+    assert.equal(dbState.closedWith, `tok-${kind}`);
+  }
 });

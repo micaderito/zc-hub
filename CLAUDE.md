@@ -220,6 +220,9 @@ El lock ahora **vence**. Dos piezas que van juntas:
 - **Recuperación:** `claimNextMlTask` también toma las `processing` con `locked_at` más viejo que
   `MLTASK_STALE_LOCK_MS` (2 min = 4 latidos perdidos), sumando un intento para que una tarea que
   voltea al proceso una y otra vez termine en `failed` en vez de reiniciarlo en loop.
+- **Dueño del lock** (`lock_token`, 2026-12-26): late y cierra la tarea solo quien la reclamó. Volver a
+  encolar una que está corriendo la deja `pending` con el lock puesto: nadie más la toma hasta que ese
+  worker la suelte, y ahí corre con el valor nuevo.
 
 El latido no es un detalle: sin él, `locked_at` viejo también podría significar "tarea lenta" —
 con ML en 429 sostenido el circuit breaker de `mlLimiter` pausa el caño hasta 5 min por intento —

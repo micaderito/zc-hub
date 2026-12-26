@@ -715,8 +715,8 @@ test('claimNextMlTask: si falla la query hace ROLLBACK y devuelve null', async (
 
 test('updateMlTaskStatus: status "done" no calcula backoff', async () => {
   const calls = [];
-  state.responder = (sql, params) => { calls.push({ sql, params }); return { rows: [] }; };
-  const ok = await db.updateMlTaskStatus(1, 'done');
+  state.responder = (sql, params) => { calls.push({ sql, params }); return { rows: [{ status: 'done' }] }; };
+  const ok = await db.updateMlTaskStatus(1, 'done', null, 'tok');
   assert.equal(ok, true);
   assert.ok(!calls.some((c) => c.sql.includes('SELECT attempts')));
 });
@@ -724,9 +724,9 @@ test('updateMlTaskStatus: status "done" no calcula backoff', async () => {
 test('updateMlTaskStatus: status "failed" calcula backoff exponencial leyendo attempts', async () => {
   state.responder = (sql) => {
     if (sql.includes('SELECT attempts')) return { rows: [{ attempts: 2 }] };
-    return { rows: [] };
+    return { rows: [{ status: 'failed' }] };
   };
-  const ok = await db.updateMlTaskStatus(1, 'failed', 'ML rechazó');
+  const ok = await db.updateMlTaskStatus(1, 'failed', 'ML rechazó', 'tok');
   assert.equal(ok, true);
 });
 

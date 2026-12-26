@@ -1,8 +1,8 @@
 /**
- * Tareas de la Cola ML que este proceso está ejecutando ahora. El estado en la base no alcanza para
- * saberlo: volver a encolar la misma tarea (misma `idempotency_key`) la pasa de `processing` a
- * `pending` mientras el worker que la reclamó sigue escribiendo en ML. Con un contador y no un Set
- * porque, en ese caso, el worker puede reclamarla de nuevo antes de terminar la primera.
+ * Tareas de la Cola ML que este proceso está ejecutando ahora. El lock en la base ya lo dice, pero vence
+ * si fallan los latidos (la base no contesta) aunque el worker siga escribiendo en ML: con esto no se
+ * puede borrar igual. Es un contador porque, en ese caso, el mismo proceso puede volver a reclamarla
+ * antes de terminar la primera.
  */
 const running = new Map();
 

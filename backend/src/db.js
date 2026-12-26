@@ -4,6 +4,7 @@
  * - sync_audit: historial de cada descuento de stock (canal, orden, SKU, cantidad, antes/después, fecha)
  */
 
+import crypto from 'node:crypto';
 import pg from 'pg';
 import { hashPassword } from './lib/authTokens.js';
 import { wakeQueue } from './lib/queuePolling.js';
@@ -229,6 +230,8 @@ export async function initDb() {
     `);
     // Migración: agrega target_price a tablas ya creadas (price_ml).
     await p.query(`ALTER TABLE ml_pending_tasks ADD COLUMN IF NOT EXISTS target_price NUMERIC(15,2);`);
+    // Quién tiene el lock: un worker solo late y cierra la tarea que sigue siendo suya.
+    await p.query(`ALTER TABLE ml_pending_tasks ADD COLUMN IF NOT EXISTS lock_token VARCHAR(64);`);
 
     // ── Sección de Precios (fase 2) ─────────────────────────────────────────────
     // Valores fijos del motor de precios: una sola fila, precargada con los del Excel y editable
@@ -1641,6 +1644,10 @@ export const MLTASK_STALE_LOCK_MS = 4 * MLTASK_HEARTBEAT_MS;
  * Sin esto quedaban trabadas para siempre — 'processing' no volvía a entrar nunca en esta query.
  * La recuperación cuenta como intento (attempts + 1) para que una tarea que voltee al proceso una
  * y otra vez termine en failed en vez de reiniciarlo en loop.
+ *
+ * Una 'pending' con el lock vigente se volvió a encolar mientras corría: no se reclama hasta que el
+ * worker que la tiene la suelte, para que nunca haya dos escribiendo la misma. `lockToken` identifica
+ * a quien la reclamó (ver touchMlTaskLock / updateMlTaskStatus).
  */
 export async function claimNextMlTask() {
   const p = getPool();
@@ -1654,7 +1661,8 @@ export async function claimNextMlTask() {
               context_json AS "contextJson", attempts, status
        FROM ml_pending_tasks
        WHERE (
-               ((status = 'pending' OR (status = 'failed' AND attempts < 5)) AND next_run_at <= NOW())
+               ((status = 'pending' OR (status = 'failed' AND attempts < 5)) AND next_run_at <= NOW()
+                AND (locked_at IS NULL OR locked_at < NOW() - ($1::int * INTERVAL '1 millisecond')))
                OR (status = 'processing' AND attempts < 5
                    AND locked_at IS NOT NULL AND locked_at < NOW() - ($1::int * INTERVAL '1 millisecond'))
              )
@@ -1666,20 +1674,21 @@ export async function claimNextMlTask() {
     const task = r.rows[0];
     if (!task) { await client.query('COMMIT'); return null; }
     const reclaimed = task.status === 'processing';
+    const lockToken = crypto.randomUUID();
     await client.query(
       `UPDATE ml_pending_tasks
-       SET status = 'processing', locked_at = NOW(), updated_at = NOW(),
+       SET status = 'processing', locked_at = NOW(), lock_token = $3, updated_at = NOW(),
            attempts = attempts + $2,
            last_error = CASE WHEN $2 = 1 THEN 'Recuperada: el worker anterior se cortó a mitad de la tarea' ELSE last_error END
        WHERE id = $1`,
-      [task.id, reclaimed ? 1 : 0]
+      [task.id, reclaimed ? 1 : 0, lockToken]
     );
     await client.query('COMMIT');
     if (reclaimed) {
       console.warn(`[MLQueue] Tarea ${task.id} (${task.kind}) recuperada: lock vencido, el worker anterior no terminó.`);
     }
     const { status, ...claimed } = task;
-    return { ...claimed, attempts: task.attempts + (reclaimed ? 1 : 0) };
+    return { ...claimed, lockToken, attempts: task.attempts + (reclaimed ? 1 : 0) };
   } catch (e) {
     await client.query('ROLLBACK');
     console.error('claimNextMlTask:', e.message);
@@ -1694,15 +1703,16 @@ export async function claimNextMlTask() {
  * (o este mismo tras un reinicio) no la dé por abandonada mientras sigue viva. No toca `updated_at`
  * para no mover la columna "Actualizado" que ve la usuaria en la UI cada 30s. Una 'pending' con lock
  * es una que se volvió a encolar mientras corría: el worker sigue con ella, así que también late.
+ * Si otro worker la recuperó (lock vencido), el token ya no coincide y no late nada.
  */
-export async function touchMlTaskLock(taskId) {
+export async function touchMlTaskLock(taskId, lockToken) {
   const p = getPool();
   if (!p) return false;
   try {
     const r = await p.query(
       `UPDATE ml_pending_tasks SET locked_at = NOW()
-       WHERE id = $1 AND locked_at IS NOT NULL AND status IN ('processing', 'pending')`,
-      [taskId]
+       WHERE id = $1 AND lock_token = $2 AND locked_at IS NOT NULL AND status IN ('processing', 'pending')`,
+      [taskId, lockToken]
     );
     return (r.rowCount ?? 0) > 0;
   } catch (e) {
@@ -1711,8 +1721,12 @@ export async function touchMlTaskLock(taskId) {
   }
 }
 
-/** Marca una tarea como done o failed, actualiza intentos y backoff. */
-export async function updateMlTaskStatus(taskId, status, errorMsg = null) {
+/**
+ * Cierra una tarea como done o failed (intentos y backoff) y suelta su lock. Solo si el lock sigue
+ * siendo de `lockToken`: si otro worker la recuperó, el que llega tarde no le pisa nada. Si se volvió a
+ * encolar mientras corría queda 'pending' tal cual, para que después corra con el valor nuevo.
+ */
+export async function updateMlTaskStatus(taskId, status, errorMsg, lockToken) {
   const p = getPool();
   if (!p) return false;
   try {
@@ -1723,14 +1737,19 @@ export async function updateMlTaskStatus(taskId, status, errorMsg = null) {
       const attempts = (r.rows[0]?.attempts ?? 0) + 1;
       nextRunAt = new Date(Date.now() + Math.pow(attempts, 2) * 10_000);
     }
-    await p.query(
+    const r = await p.query(
       `UPDATE ml_pending_tasks
-       SET status = $1, last_error = $2, attempts = attempts + 1,
-           next_run_at = $3, locked_at = NULL, updated_at = NOW()
-       WHERE id = $4`,
-      [status, errorMsg, nextRunAt, taskId]
+       SET status = CASE WHEN status = 'pending' THEN status ELSE $1::varchar END,
+           last_error = CASE WHEN status = 'pending' THEN last_error ELSE $2::text END,
+           attempts = CASE WHEN status = 'pending' THEN attempts ELSE attempts + 1 END,
+           next_run_at = CASE WHEN status = 'pending' THEN next_run_at ELSE $3::timestamptz END,
+           locked_at = NULL, lock_token = NULL, updated_at = NOW()
+       WHERE id = $4 AND lock_token = $5
+       RETURNING status`,
+      [status, errorMsg, nextRunAt, taskId, lockToken]
     );
-    return true;
+    if (r.rows[0]?.status === 'pending') wakeQueue('ml');
+    return r.rows.length > 0;
   } catch (e) {
     console.error('updateMlTaskStatus:', e.message);
     return false;
@@ -1826,7 +1845,7 @@ export async function retryMlTask(taskId) {
     const r = await p.query(
       `UPDATE ml_pending_tasks
        SET status = 'pending', attempts = 0, last_error = NULL, next_run_at = NOW(),
-           locked_at = NULL, updated_at = NOW()
+           locked_at = NULL, lock_token = NULL, updated_at = NOW()
        WHERE id = $1
          AND (status = 'failed'
               OR (status = 'processing' AND locked_at IS NOT NULL

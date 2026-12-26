@@ -620,7 +620,8 @@ test(
       // Volver a encolarla mientras corre la deja 'pending', pero el worker sigue con ella.
       assert.equal(await enqueueMlTask({ kind: 'stock_ml', itemId: 'MLA1', idempotencyKey: `t-del-alive-${suffix}` }), alive);
       assert.equal(await deleteMlTask(alive), false);
-      assert.equal(await touchMlTaskLock(alive), true, 'el latido la sigue cubriendo');
+      await pool.query(`UPDATE ml_pending_tasks SET lock_token = 'w1' WHERE id = $1`, [alive]);
+      assert.equal(await touchMlTaskLock(alive, 'w1'), true, 'el latido la sigue cubriendo');
       await pool.query('UPDATE ml_pending_tasks SET locked_at = NULL WHERE id = $1', [alive]);
       markTaskRunning(alive);
       assert.equal(await deleteMlTask(alive), false, 'este proceso la está ejecutando');
@@ -630,6 +631,51 @@ test(
       assert.deepEqual(left.rows.map((r) => String(r.id)), [String(alive)]);
     } finally {
       await pool.query('DELETE FROM ml_pending_tasks WHERE id = ANY($1)', [ids]);
+      await pool.end();
+    }
+  }
+);
+
+test(
+  'Cola ML: volver a encolar una tarea que corre no la da a otro worker ni pierde el valor nuevo, contra Postgres real',
+  { skip: hasDb ? false : 'requiere DATABASE_URL' },
+  async () => {
+    const { initDb, claimNextMlTask, deleteMlTask, enqueueMlTask, touchMlTaskLock, updateMlTaskStatus } = await import('../src/db.js');
+    const pg = (await import('pg')).default;
+    const pool = new pg.Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: process.env.DATABASE_URL?.includes('supabase') ? { rejectUnauthorized: false } : undefined
+    });
+    assert.equal(await initDb(), true);
+    const key = `t-owner-${Date.now()}`;
+    const enqueue = (targetQty) => enqueueMlTask({ kind: 'stock_ml_set', itemId: 'MLA1', targetQty, idempotencyKey: key });
+    const row = async () => (await pool.query('SELECT * FROM ml_pending_tasks WHERE id = $1', [id])).rows[0];
+    let id = null;
+    try {
+      id = await enqueue(1);
+      await pool.query(`UPDATE ml_pending_tasks SET created_at = '2000-01-01' WHERE id = $1`, [id]); // la primera de la cola
+      const a = await claimNextMlTask();
+      assert.equal(a.id, id);
+
+      await enqueue(2);
+      assert.notEqual((await claimNextMlTask())?.id, id, 'la sigue teniendo A');
+      assert.equal(await deleteMlTask(id), false);
+
+      // A termina con error: suelta el lock y la nueva queda lista, sin el error ni el backoff de la vieja.
+      assert.equal(await updateMlTaskStatus(id, 'failed', 'boom', a.lockToken), true);
+      const released = await row();
+      assert.deepEqual([released.status, released.attempts, released.last_error, released.locked_at], ['pending', 0, null, null]);
+      const b = await claimNextMlTask();
+      assert.deepEqual([b.id, b.targetQty], [id, 2]);
+
+      // A ya no es la dueña: ni late, ni la cierra, ni habilita borrarla mientras corre B.
+      assert.equal(await touchMlTaskLock(id, a.lockToken), false);
+      assert.equal(await updateMlTaskStatus(id, 'failed', 'tarde', a.lockToken), false);
+      assert.equal(await deleteMlTask(id), false);
+      assert.equal(await updateMlTaskStatus(id, 'done', null, b.lockToken), true);
+      assert.equal((await row()).status, 'done');
+    } finally {
+      await pool.query('DELETE FROM ml_pending_tasks WHERE id = $1', [id]);
       await pool.end();
     }
   }
